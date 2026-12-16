@@ -1,0 +1,21 @@
+# OS & Editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Secrets & Local Env
+.env
+.env.*
+!.env.example
+
+# AI Working Artifacts & Local Config
+.tmp/
+
+# Runtime data and local configuration
+node_modules/
+node/
+npm-cache/
+config.json
+data/
+*.log

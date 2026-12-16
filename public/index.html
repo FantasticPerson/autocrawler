@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Autoplay · 接口采集控制台</title>
+    <link rel="stylesheet" href="/style.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">A</div>
+          <div>
+            <h1>Autoplay</h1>
+            <p>公安浏览器接口采集控制台</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <div id="cdpBadge" class="badge badge-muted" aria-live="polite">
+            <span class="badge-dot"></span>
+            <span id="cdpBadgeText">检测中</span>
+          </div>
+          <button id="startBrowser" class="button button-primary" type="button">一键启动 CDP</button>
+          <button id="stopBrowser" class="button button-secondary" type="button" disabled>关闭 CDP</button>
+          <button id="refreshStatus" class="button button-ghost" type="button">刷新状态</button>
+        </div>
+      </header>
+
+      <main>
+        <div class="workspace">
+          <section class="panel config-panel">
+            <div class="panel-header">
+              <div>
+                <span class="eyebrow">REQUEST</span>
+                <h2>接口采集配置</h2>
+                <p class="panel-description">先进入已登录的会话页面，再在页面上下文中请求目标接口。Cookie 会由浏览器自动携带。</p>
+              </div>
+              <button id="saveConfig" class="button button-secondary" type="button">保存配置</button>
+            </div>
+
+            <form id="configForm" class="form-grid" novalidate>
+              <div class="field">
+                <label for="pageUrl">会话页面 URL <span class="required">*</span></label>
+                <input id="pageUrl" name="pageUrl" type="url" spellcheck="false" autocomplete="off" placeholder="https://内网系统地址/首页">
+                <p class="field-hint">用这个页面确认登录态，并作为相对接口地址的基准。</p>
+              </div>
+
+              <div class="endpoint-row">
+                <div class="field method-field">
+                  <label for="method">请求方法</label>
+                  <select id="method" name="method">
+                    <option value="GET">GET</option>
+                    <option value="POST">POST</option>
+                    <option value="PUT">PUT</option>
+                    <option value="PATCH">PATCH</option>
+                    <option value="DELETE">DELETE</option>
+                    <option value="HEAD">HEAD</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="apiUrl">请求接口地址 <span class="required">*</span></label>
+                  <input id="apiUrl" name="apiUrl" type="text" spellcheck="false" autocomplete="off" placeholder="/api/list 或 https://内网系统地址/api/list">
+                  <p class="field-hint">支持相对路径和同源绝对地址；跨域接口可能被浏览器 CORS 策略拦截。</p>
+                </div>
+              </div>
+
+              <div class="field-block">
+                <div class="field-header">
+                  <label>请求参数</label>
+                  <button id="addQueryParam" class="text-button" type="button">+ 添加参数</button>
+                </div>
+                <div id="queryParams" class="kv-list"></div>
+                <p class="field-hint">按顺序拼接到 URL 的 query string，适合 GET 查询条件或分页参数。</p>
+              </div>
+
+              <div class="field-block">
+                <div class="field-header">
+                  <label>请求头</label>
+                  <button id="addHeaderParam" class="text-button" type="button">+ 添加 Header</button>
+                </div>
+                <div id="headerParams" class="kv-list"></div>
+                <p class="field-hint">按需配置 Accept、Content-Type、Token 等请求头。</p>
+              </div>
+
+              <div id="bodyBlock" class="field-block">
+                <div class="field-header">
+                  <label for="body">请求体</label>
+                  <span class="inline-note">非 GET / HEAD 生效</span>
+                </div>
+                <textarea id="body" name="body" rows="6" spellcheck="false" placeholder='{"pageNo": 1, "pageSize": 20}'></textarea>
+                <p class="field-hint">发送 JSON 时可直接填 JSON 文本；未设置 Content-Type 时会自动补 application/json。</p>
+              </div>
+
+              <details class="advanced">
+                <summary>高级设置</summary>
+                <div class="advanced-grid">
+                  <div class="field field-wide">
+                    <label for="browserPath">浏览器程序路径</label>
+                    <input id="browserPath" name="browserPath" type="text" spellcheck="false" autocomplete="off" placeholder="留空自动检测公安浏览器 / Chrome / Edge / Chromium">
+                    <p class="field-hint">默认优先检测 %LOCALAPPDATA%\Qaxbrowser\Application\qaxbrowser.exe；如未识别，请填写实际 exe 的完整路径，不要填快捷方式。</p>
+                  </div>
+                  <div class="field field-wide">
+                    <label for="browserProfileDir">浏览器 Profile 目录</label>
+                    <input id="browserProfileDir" name="browserProfileDir" type="text" spellcheck="false" autocomplete="off" placeholder="~/.autoplay-browser-profile">
+                    <p class="field-hint">留空使用默认独立目录，避免与日常浏览器配置冲突。</p>
+                  </div>
+                  <div class="field">
+                    <label for="timeoutMs">请求超时（毫秒）</label>
+                    <input id="timeoutMs" type="number" min="1000" max="180000" step="1000" value="30000">
+                  </div>
+                  <div class="field">
+                    <label for="waitAfterLoadMs">页面加载后等待（毫秒）</label>
+                    <input id="waitAfterLoadMs" type="number" min="0" max="30000" step="100" value="800">
+                  </div>
+                  <div class="field">
+                    <label for="outputDir">结果目录</label>
+                    <input id="outputDir" type="text" spellcheck="false" value="data" placeholder="data">
+                  </div>
+                  <div class="field">
+                    <label for="loginKeywords">登录失效关键字</label>
+                    <input id="loginKeywords" type="text" spellcheck="false" placeholder="login, 登录, 认证">
+                  </div>
+                </div>
+              </details>
+
+              <div class="action-row">
+                <p class="action-hint">先点击右上角“一键启动 CDP”并完成人工证书登录，再开始请求接口。</p>
+                <button id="startCrawl" class="button button-primary" type="submit">开始请求接口</button>
+              </div>
+            </form>
+          </section>
+
+          <aside class="side-column">
+            <section class="panel status-panel">
+              <div class="panel-header compact">
+                <div>
+                  <span class="eyebrow">ENVIRONMENT</span>
+                  <h2>运行环境</h2>
+                </div>
+              </div>
+
+              <div class="status-list">
+                <div class="status-row">
+                  <span>浏览器</span>
+                  <strong id="browserName">-</strong>
+                </div>
+                <div class="status-row">
+                  <span>CDP 协议</span>
+                  <strong id="protocolVersion">-</strong>
+                </div>
+                <div class="status-row">
+                  <span>可调试标签页</span>
+                  <strong id="pageCount">-</strong>
+                </div>
+                <div class="status-row">
+                  <span>配置文件</span>
+                  <code id="configPath" class="path-value">-</code>
+                </div>
+                <div class="status-row">
+                  <span>结果目录</span>
+                  <code id="dataDir" class="path-value">-</code>
+                </div>
+              </div>
+
+              <div id="offlineHint" class="alert alert-warning" hidden>
+                <strong>未连接到公安浏览器</strong>
+                <p>点击右上角“一键启动 CDP”，在新打开的浏览器中完成人工证书登录；也可以手动用远程调试端口启动。</p>
+                <code>--remote-debugging-port=9222</code>
+              </div>
+            </section>
+
+            <section class="panel run-panel">
+              <div class="panel-header compact">
+                <div>
+                  <span class="eyebrow">RUN</span>
+                  <h2>执行记录</h2>
+                </div>
+                <span id="runBadge" class="badge badge-muted"><span class="badge-dot"></span><span id="runBadgeText">未执行</span></span>
+              </div>
+              <div id="runMeta" class="run-meta">还没有执行记录</div>
+              <pre id="logs" class="log-window" aria-live="polite">等待开始请求...</pre>
+            </section>
+          </aside>
+        </div>
+
+        <section class="panel result-panel">
+          <div class="panel-header">
+            <div>
+              <span class="eyebrow">RESPONSE</span>
+              <h2>响应结果</h2>
+              <p class="panel-description">展示最近一次请求的响应或错误信息，成功结果保存在本地 JSON 文件。</p>
+            </div>
+            <a id="downloadLink" class="button button-secondary" href="#" hidden>下载原始结果</a>
+          </div>
+
+          <div id="authAlert" class="alert alert-warning" hidden>
+            <strong>需要重新登录</strong>
+            <p id="authAlertText">登录态已失效，请在公安浏览器中重新完成证书登录后再执行。</p>
+          </div>
+
+          <div id="resultMeta" class="result-meta"></div>
+          <pre id="resultPreview" class="code-block empty">还没有可展示的响应数据</pre>
+        </section>
+      </main>
+    </div>
+
+    <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+    <script src="/app.js"></script>
+  </body>
+</html>

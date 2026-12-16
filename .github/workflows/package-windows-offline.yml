@@ -1,0 +1,170 @@
+name: Package Windows Offline Bundle
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/package-windows-offline.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Install dependencies and verify project
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm ci --cache "$env:GITHUB_WORKSPACE\npm-cache" --registry=https://registry.npmjs.org --replace-registry-host=always --no-audit --no-fund
+          npm test
+          npm run check
+
+      - name: Build Windows offline bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          function Copy-DirectoryContents {
+            param(
+              [Parameter(Mandatory = $true)][string]$Source,
+              [Parameter(Mandatory = $true)][string]$Destination
+            )
+
+            if (-not (Test-Path -LiteralPath $Source)) {
+              throw "Missing directory: $Source"
+            }
+
+            New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+            Get-ChildItem -LiteralPath $Source -Force | Copy-Item -Destination $Destination -Recurse -Force
+          }
+
+          $stage = Join-Path $env:RUNNER_TEMP 'autoplay-windows-offline'
+          if (Test-Path -LiteralPath $stage) {
+            Remove-Item -LiteralPath $stage -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $stage | Out-Null
+
+          $files = @(
+            'server.js',
+            'crawl.js',
+            'package.json',
+            'package-lock.json',
+            'start.bat',
+            'config.example.json',
+            '.gitignore',
+            'README.md'
+          )
+          foreach ($file in $files) {
+            if (-not (Test-Path -LiteralPath $file)) {
+              throw "Missing required file: $file"
+            }
+            Copy-Item -LiteralPath $file -Destination $stage
+          }
+
+          foreach ($directory in @('lib', 'public', 'test')) {
+            Copy-DirectoryContents $directory (Join-Path $stage $directory)
+          }
+
+          Copy-DirectoryContents 'node_modules' (Join-Path $stage 'node_modules')
+          Copy-DirectoryContents 'npm-cache' (Join-Path $stage 'npm-cache')
+
+          $nodeExe = (Get-Command node).Source
+          $nodeRoot = Split-Path -Parent $nodeExe
+          if (-not (Test-Path -LiteralPath (Join-Path $nodeRoot 'npm.cmd'))) {
+            throw "Portable Node directory is missing npm.cmd: $nodeRoot"
+          }
+          Copy-DirectoryContents $nodeRoot (Join-Path $stage 'node')
+
+          @(
+            'cache=npm-cache',
+            'offline=true',
+            'audit=false',
+            'fund=false',
+            'registry=https://registry.npmjs.org/',
+            'replace-registry-host=always'
+          ) | Set-Content -LiteralPath (Join-Path $stage '.npmrc') -Encoding ascii
+
+          @(
+            'Autoplay Windows 离线包',
+            '========================',
+            '',
+            '1. 将整个目录复制到内网 Windows 电脑并解压。',
+            '2. 双击 start.bat 启动控制台，然后打开 http://127.0.0.1:3000。',
+            '3. 本包已包含 Windows x64 便携版 Node、node_modules 和 npm 离线缓存，不需要联网执行 npm install。',
+            '',
+            '只复制依赖：',
+            '将本目录下的 node_modules 文件夹复制到你的项目根目录即可。',
+            '',
+            '离线重装依赖（一般不需要）：',
+            '在本目录执行：',
+            '  .\node\npm.cmd ci',
+            '该命令会读取 .npmrc，使用 npm-cache 目录完成离线安装。',
+            '',
+            '不要将 config.json、data 目录或浏览器 Profile 打入外发包。'
+          ) | Set-Content -LiteralPath (Join-Path $stage 'OFFLINE-README.txt') -Encoding utf8
+
+          Push-Location $stage
+          try {
+            & '.\node\node.exe' --version
+            & '.\node\node.exe' -e "const CDP = require('chrome-remote-interface'); if (!CDP) process.exit(1); console.log('OFFLINE_NODE_MODULES_OK')"
+            & '.\node\node.exe' --check server.js
+          } finally {
+            Pop-Location
+          }
+
+          $cacheCheck = Join-Path $env:RUNNER_TEMP 'offline-cache-check'
+          if (Test-Path -LiteralPath $cacheCheck) {
+            Remove-Item -LiteralPath $cacheCheck -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $cacheCheck | Out-Null
+          Copy-Item -LiteralPath (Join-Path $stage 'package.json') -Destination $cacheCheck
+          Copy-Item -LiteralPath (Join-Path $stage 'package-lock.json') -Destination $cacheCheck
+          Copy-Item -LiteralPath (Join-Path $stage '.npmrc') -Destination $cacheCheck
+          Copy-DirectoryContents (Join-Path $stage 'npm-cache') (Join-Path $cacheCheck 'npm-cache')
+
+          Push-Location $cacheCheck
+          try {
+            & (Join-Path $stage 'node\node.exe') (Join-Path $stage 'node\node_modules\npm\bin\npm-cli.js') ci --ignore-scripts
+            if (-not (Test-Path -LiteralPath 'node_modules\chrome-remote-interface\package.json')) {
+              throw 'Offline npm cache verification failed'
+            }
+            Write-Host 'OFFLINE_NPM_CACHE_OK'
+          } finally {
+            Pop-Location
+          }
+
+          $nodeVersion = & (Join-Path $stage 'node\node.exe') --version
+          $bundleSize = (Get-ChildItem -LiteralPath $stage -Recurse -File | Measure-Object -Property Length -Sum).Sum
+          $bundleSizeMb = [math]::Round($bundleSize / 1MB, 1)
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Value @(
+            '### Windows 离线包已生成',
+            "- Node: $nodeVersion",
+            "- 解压后大小: $bundleSizeMb MB",
+            '- Artifact: autoplay-windows-offline'
+          )
+
+      - name: Upload offline bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: autoplay-windows-offline
+          path: ${{ runner.temp }}/autoplay-windows-offline
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90

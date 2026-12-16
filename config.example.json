@@ -1,0 +1,32 @@
+{
+  "pageUrl": "https://内网系统地址/首页",
+  "apiUrl": "/api/list",
+  "method": "GET",
+  "queryParams": [
+    {
+      "key": "pageNo",
+      "value": "1"
+    },
+    {
+      "key": "pageSize",
+      "value": "20"
+    }
+  ],
+  "headers": [
+    {
+      "key": "Accept",
+      "value": "application/json"
+    }
+  ],
+  "body": "",
+  "timeoutMs": 30000,
+  "waitAfterLoadMs": 800,
+  "outputDir": "data",
+  "browserPath": "",
+  "browserProfileDir": "",
+  "loginKeywords": [
+    "login",
+    "登录",
+    "认证"
+  ]
+}

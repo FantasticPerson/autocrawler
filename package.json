@@ -1,0 +1,19 @@
+{
+  "name": "autoplay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local CDP crawler with a browser configuration console",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "crawl": "node crawl.js",
+    "test": "node --test",
+    "check": "node --check server.js && node --check crawl.js && node --check lib/browser.js && node --check lib/config.js && node --check lib/cdp.js && node --check lib/crawler.js && node --check public/app.js"
+  },
+  "dependencies": {
+    "chrome-remote-interface": "0.34.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
