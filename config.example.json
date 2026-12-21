@@ -19,8 +19,10 @@
     }
   ],
   "body": "",
+  "bodyType": "json",
   "timeoutMs": 30000,
   "waitAfterLoadMs": 800,
+  "keepPageOpen": false,
   "outputDir": "data",
   "browserPath": "",
   "browserProfileDir": "",
@@ -28,5 +30,36 @@
     "login",
     "登录",
     "认证"
-  ]
+  ],
+  "pagination": {
+    "enabled": true,
+    "totalPath": "data.total",
+    "pageParam": "pageNo",
+    "pageSizeParam": "pageSize",
+    "pageSize": 20,
+    "startPage": 1
+  },
+  "detail": {
+    "enabled": true,
+    "listPath": "data.rows",
+    "idField": "id",
+    "apiUrl": "/api/detail",
+    "method": "GET",
+    "queryParams": [
+      {
+        "key": "id",
+        "value": "{{id}}"
+      }
+    ],
+    "headers": [
+      {
+        "key": "Accept",
+        "value": "application/json"
+      }
+    ],
+    "body": "",
+    "bodyType": "json",
+    "concurrency": 2,
+    "delayMs": 200
+  }
 }

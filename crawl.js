@@ -15,13 +15,33 @@ async function main() {
     }
   });
 
-  console.log(JSON.stringify({
+  const summary = {
     ok: true,
     status: result.response.status,
     contentType: result.response.contentType,
     durationMs: result.durationMs,
     outputFile: result.outputFile
-  }, null, 2));
+  };
+
+  if (result.pagination && result.pagination.enabled) {
+    summary.pagination = {
+      total: result.pagination.total,
+      totalPages: result.pagination.totalPages,
+      requestedPages: result.pagination.requestedPages,
+      itemCount: result.pagination.itemCount
+    };
+  }
+
+  if (result.detail && result.detail.enabled) {
+    summary.detail = {
+      total: result.detail.total,
+      succeeded: result.detail.succeeded,
+      failed: result.detail.failed,
+      skipped: result.detail.skipped
+    };
+  }
+
+  console.log(JSON.stringify(summary, null, 2));
 }
 
 main().catch((error) => {

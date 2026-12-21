@@ -17,5 +17,6 @@ node_modules/
 node/
 npm-cache/
 config.json
+configs.json
 data/
 *.log

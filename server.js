@@ -9,12 +9,18 @@ const path = require('path');
 const { launchBrowser } = require('./lib/browser');
 const cdp = require('./lib/cdp');
 const {
+  CONFIGS_PATH,
   CONFIG_PATH,
   ROOT_DIR,
+  activateConfig,
+  createConfig,
+  deleteConfig,
+  getConfigState,
   loadConfig,
   resolveOutputDir,
   saveBrowserSettings,
-  saveConfig
+  saveConfig,
+  updateConfig
 } = require('./lib/config');
 const { runCrawl } = require('./lib/crawler');
 
@@ -395,17 +401,21 @@ async function handleStatus(req, res) {
     };
   }
 
-  let config = null;
+  let configState = null;
   try {
-    config = await loadConfig();
+    configState = await getConfigState();
   } catch {
-    config = null;
+    configState = null;
   }
+  const config = configState ? configState.config : null;
 
   sendJson(res, 200, {
     ok: true,
     cdp: cdpState,
     configPath: CONFIG_PATH,
+    configsPath: CONFIGS_PATH,
+    configName: configState ? configState.configName : '',
+    configCount: configState ? configState.configs.length : 0,
     configExists: await fsp.access(CONFIG_PATH).then(() => true).catch(() => false),
     dataDir: resolveOutputDir(config ? config.outputDir : 'data'),
     activeRuns: Array.from(runs.values()).filter((run) => ['queued', 'running'].includes(run.status)).length
@@ -413,8 +423,32 @@ async function handleStatus(req, res) {
 }
 
 async function handleSaveConfig(req, res, body) {
-  const config = await saveConfig(body && body.config ? body.config : body);
-  sendJson(res, 200, { ok: true, config, configPath: CONFIG_PATH });
+  await saveConfig(body && body.config ? body.config : body);
+  const configState = await getConfigState();
+  sendJson(res, 200, { ok: true, ...configState });
+}
+
+async function handleCreateConfig(req, res, body) {
+  const configState = await createConfig(body || {});
+  sendJson(res, 201, { ok: true, ...configState });
+}
+
+async function handleUpdateConfig(req, res, id, body) {
+  const updatedState = await updateConfig(id, body || {});
+  const configState = updatedState.configId === updatedState.activeId
+    ? updatedState
+    : await getConfigState();
+  sendJson(res, 200, { ok: true, ...configState });
+}
+
+async function handleActivateConfig(req, res, id) {
+  const configState = await activateConfig(id);
+  sendJson(res, 200, { ok: true, ...configState });
+}
+
+async function handleDeleteConfig(req, res, id) {
+  const configState = await deleteConfig(id);
+  sendJson(res, 200, { ok: true, ...configState });
 }
 
 async function handleStartBrowser(req, res, body) {
@@ -551,14 +585,38 @@ async function handleApi(req, res, url) {
   }
 
   if (req.method === 'GET' && pathname === '/api/config') {
-    const config = await loadConfig();
-    sendJson(res, 200, { ok: true, config, configPath: CONFIG_PATH });
+    const configState = await getConfigState();
+    sendJson(res, 200, { ok: true, ...configState });
     return;
   }
 
   if (req.method === 'PUT' && pathname === '/api/config') {
     const body = await readJsonBody(req);
     await handleSaveConfig(req, res, body);
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/configs') {
+    const body = await readJsonBody(req);
+    await handleCreateConfig(req, res, body);
+    return;
+  }
+
+  const activateConfigMatch = pathname.match(/^\/api\/configs\/([^/]+)\/activate$/);
+  if (req.method === 'POST' && activateConfigMatch) {
+    await handleActivateConfig(req, res, activateConfigMatch[1]);
+    return;
+  }
+
+  const configMatch = pathname.match(/^\/api\/configs\/([^/]+)$/);
+  if (req.method === 'PUT' && configMatch) {
+    const body = await readJsonBody(req);
+    await handleUpdateConfig(req, res, configMatch[1], body);
+    return;
+  }
+
+  if (req.method === 'DELETE' && configMatch) {
+    await handleDeleteConfig(req, res, configMatch[1]);
     return;
   }
 
@@ -632,17 +690,19 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    const statusCode = ['INVALID_JSON', 'BODY_TOO_LARGE', 'VALIDATION_ERROR', 'BROWSER_NOT_FOUND'].includes(error.code)
-      ? 400
-      : error.code === 'FORBIDDEN_ORIGIN'
-        ? 403
-        : error.code === 'AUTH_REQUIRED'
-          ? 409
-          : error.code === 'CDP_UNAVAILABLE'
-            ? 503
-            : ['CDP_START_TIMEOUT', 'CDP_STOP_FAILED'].includes(error.code)
-              ? 504
-              : 500;
+    const statusCode = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599
+      ? error.status
+      : ['INVALID_JSON', 'BODY_TOO_LARGE', 'VALIDATION_ERROR', 'BROWSER_NOT_FOUND'].includes(error.code)
+        ? 400
+        : error.code === 'FORBIDDEN_ORIGIN'
+          ? 403
+          : error.code === 'AUTH_REQUIRED'
+            ? 409
+            : error.code === 'CDP_UNAVAILABLE'
+              ? 503
+              : ['CDP_START_TIMEOUT', 'CDP_STOP_FAILED'].includes(error.code)
+                ? 504
+                : 500;
 
     sendError(res, statusCode, error);
   }

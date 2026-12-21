@@ -34,9 +34,26 @@
               <div>
                 <span class="eyebrow">REQUEST</span>
                 <h2>接口采集配置</h2>
-                <p class="panel-description">先进入已登录的会话页面，再在页面上下文中请求目标接口。Cookie 会由浏览器自动携带。</p>
+                <p class="panel-description">先进入已登录的会话页面，再在页面上下文中请求接口。开启自动分页后，会按响应总数自动请求全部页码；开启详情采集后，会按列表中的 ID 逐条请求详情接口。Cookie 会由浏览器自动携带。</p>
               </div>
               <button id="saveConfig" class="button button-secondary" type="button">保存配置</button>
+            </div>
+
+            <div class="config-manager" aria-label="采集配置管理">
+              <div class="config-manager-field">
+                <div class="config-manager-label-row">
+                  <label for="configSelect">当前采集配置</label>
+                  <span id="configDirtyBadge" class="badge badge-info config-dirty-badge" hidden>有未保存修改</span>
+                </div>
+                <select id="configSelect" class="config-select" aria-describedby="configMeta"></select>
+              </div>
+              <div class="config-manager-actions">
+                <button id="newConfig" class="button button-secondary button-small" type="button">新建</button>
+                <button id="duplicateConfig" class="button button-secondary button-small" type="button">复制当前</button>
+                <button id="renameConfig" class="button button-secondary button-small" type="button">重命名</button>
+                <button id="deleteConfig" class="button button-danger button-small" type="button">删除</button>
+              </div>
+              <p id="configMeta" class="config-meta">加载配置中...</p>
             </div>
 
             <form id="configForm" class="form-grid" novalidate>
@@ -80,17 +97,162 @@
                   <button id="addHeaderParam" class="text-button" type="button">+ 添加 Header</button>
                 </div>
                 <div id="headerParams" class="kv-list"></div>
-                <p class="field-hint">按需配置 Accept、Content-Type、Token 等请求头。</p>
+                <p class="field-hint">点击输入框右侧 ▾ 选择常见 Header 或常见值，也可以直接手动输入任意内容。</p>
               </div>
 
               <div id="bodyBlock" class="field-block">
                 <div class="field-header">
                   <label for="body">请求体</label>
-                  <span class="inline-note">非 GET / HEAD 生效</span>
+                  <div class="field-header-actions">
+                    <select id="bodyType" class="inline-select" aria-label="请求体类型">
+                      <option value="json">JSON</option>
+                      <option value="form">表单</option>
+                      <option value="text">纯文本</option>
+                    </select>
+                    <span class="inline-note">非 GET / HEAD 生效</span>
+                  </div>
                 </div>
                 <textarea id="body" name="body" rows="6" spellcheck="false" placeholder='{"pageNo": 1, "pageSize": 20}'></textarea>
-                <p class="field-hint">发送 JSON 时可直接填 JSON 文本；未设置 Content-Type 时会自动补 application/json。</p>
+                <p class="field-hint">可直接输入 JSON 或 a=1&amp;b=2，发送时会按所选格式自动转换并补全对应 Content-Type；已配置 Content-Type 时以请求头为准。Accept 表示期望的响应格式，与请求体格式无强制关系。</p>
               </div>
+
+              <section class="detail-section pagination-section" aria-labelledby="paginationTitle">
+                <div class="detail-head">
+                  <div>
+                    <h3 id="paginationTitle">自动分页</h3>
+                    <p class="field-hint">首次请求后读取响应中的总数，自动计算总页数并请求剩余页，最后合并全部列表项。支持在 URL、参数、Header、请求体中使用 <code>{{page}}</code> 和 <code>{{pageSize}}</code> 占位符。</p>
+                  </div>
+                  <label class="switch">
+                    <input id="paginationEnabled" type="checkbox">
+                    <span class="switch-track" aria-hidden="true"></span>
+                    <span class="switch-label">启用自动分页</span>
+                  </label>
+                </div>
+
+                <div id="paginationFields" class="detail-grid" hidden>
+                  <div class="field field-wide">
+                    <label for="paginationTotalPath">总数路径 <span class="required">*</span></label>
+                    <input id="paginationTotalPath" type="text" spellcheck="false" autocomplete="off" placeholder="total 或 data.total">
+                    <p class="field-hint">用点号定位首次响应中的总数，如 <code>total</code>、<code>data.total</code>；总数必须是有效非负整数。</p>
+                  </div>
+                  <div class="field">
+                    <label for="paginationPageParam">页码参数名</label>
+                    <input id="paginationPageParam" type="text" spellcheck="false" autocomplete="off" value="page" placeholder="page / pageNo">
+                    <p class="field-hint">未写占位符时，自动更新请求中同名的 query、Header、JSON 或表单字段。</p>
+                  </div>
+                  <div class="field">
+                    <label for="paginationPageSizeParam">每页条数参数名</label>
+                    <input id="paginationPageSizeParam" type="text" spellcheck="false" autocomplete="off" placeholder="可留空，如 pageSize">
+                    <p class="field-hint">可选。自动更新请求中同名参数；也支持任意位置使用 <code>{{pageSize}}</code>。</p>
+                  </div>
+                  <div class="field">
+                    <label for="paginationPageSize">每页条数</label>
+                    <input id="paginationPageSize" type="number" min="1" max="10000" step="1" value="10">
+                    <p class="field-hint">用于计算总页数：向上取整（总数 / 每页条数），范围 1--10000。</p>
+                  </div>
+                  <div class="field">
+                    <label for="paginationStartPage">起始页</label>
+                    <input id="paginationStartPage" type="number" min="0" step="1" value="1">
+                    <p class="field-hint">首次请求使用的页码，常见为 1，也支持从 0 开始。</p>
+                  </div>
+                </div>
+              </section>
+
+              <section class="detail-section" aria-labelledby="detailTitle">
+                <div class="detail-head">
+                  <div>
+                    <h3 id="detailTitle">详情采集</h3>
+                    <p class="field-hint">上面的接口作为列表接口；开启后从列表响应中提取 ID，逐条请求详情接口。启用自动分页时会先合并全部页，再逐条采集详情。</p>
+                  </div>
+                  <label class="switch">
+                    <input id="detailEnabled" type="checkbox">
+                    <span class="switch-track" aria-hidden="true"></span>
+                    <span class="switch-label">启用详情采集</span>
+                  </label>
+                </div>
+
+                <div id="detailFields" class="detail-grid" hidden>
+                  <div class="field">
+                    <label for="detailListPath">列表数据路径</label>
+                    <input id="detailListPath" type="text" spellcheck="false" autocomplete="off" placeholder="data.rows">
+                    <p class="field-hint">用点号定位响应中的数组，如 <code>data.rows</code>；留空表示响应根节点就是数组。</p>
+                  </div>
+                  <div class="field">
+                    <label for="detailIdField">条目 ID 字段</label>
+                    <input id="detailIdField" type="text" spellcheck="false" autocomplete="off" placeholder="id">
+                    <p class="field-hint">从每条列表项中取 ID，支持点号路径，如 <code>id</code> 或 <code>record.id</code>。</p>
+                  </div>
+
+                  <div class="endpoint-row field-wide">
+                    <div class="field method-field">
+                      <label for="detailMethod">详情请求方法</label>
+                      <select id="detailMethod">
+                        <option value="GET">GET</option>
+                        <option value="POST">POST</option>
+                        <option value="PUT">PUT</option>
+                        <option value="PATCH">PATCH</option>
+                        <option value="DELETE">DELETE</option>
+                        <option value="HEAD">HEAD</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="detailApiUrl">详情接口地址 <span class="required">*</span></label>
+                      <input id="detailApiUrl" type="text" spellcheck="false" autocomplete="off" placeholder="/api/detail/{{id}} 或 /api/detail?id={{id}}">
+                      <p class="field-hint">接口地址、参数、请求头或请求体中必须包含 <code>{{id}}</code> 占位符。</p>
+                    </div>
+                  </div>
+
+                  <div class="field-block field-wide">
+                    <div class="field-header">
+                      <label>详情请求参数</label>
+                      <button id="addDetailQueryParam" class="text-button" type="button">+ 添加参数</button>
+                    </div>
+                    <div id="detailQueryParams" class="kv-list"></div>
+                    <p class="field-hint">在参数名或参数值中使用 <code>{{id}}</code>，例如参数名 id、参数值 {{id}}。</p>
+                  </div>
+
+                  <div class="field-block field-wide">
+                    <div class="field-header">
+                      <label>详情请求头</label>
+                      <div class="field-header-actions">
+                        <button id="copyListHeaders" class="text-button" type="button">复制列表请求头</button>
+                        <button id="addDetailHeaderParam" class="text-button" type="button">+ 添加 Header</button>
+                      </div>
+                    </div>
+                    <div id="detailHeaderParams" class="kv-list"></div>
+                    <p class="field-hint">点击输入框右侧 ▾ 选择常见 Header 或常见值，也可以直接手动输入。</p>
+                  </div>
+
+                  <div id="detailBodyBlock" class="field-block field-wide">
+                    <div class="field-header">
+                      <label for="detailBody">详情请求体</label>
+                      <div class="field-header-actions">
+                        <select id="detailBodyType" class="inline-select" aria-label="详情请求体类型">
+                          <option value="json">JSON</option>
+                          <option value="form">表单</option>
+                          <option value="text">纯文本</option>
+                        </select>
+                        <span class="inline-note">非 GET / HEAD 生效</span>
+                      </div>
+                    </div>
+                    <textarea id="detailBody" rows="5" spellcheck="false" placeholder='{"id": "{{id}}"}'></textarea>
+                    <p class="field-hint">JSON、表单或纯文本均可输入，发送时会按所选格式转换；支持在任意格式中使用 <code>{{id}}</code> 占位符，未设置 Content-Type 时自动补全。</p>
+                  </div>
+
+                  <div class="detail-options">
+                    <div class="field">
+                      <label for="detailConcurrency">并发数</label>
+                      <input id="detailConcurrency" type="number" min="1" max="10" step="1" value="2">
+                      <p class="field-hint">同时请求的详情条数，范围 1--10。</p>
+                    </div>
+                    <div class="field">
+                      <label for="detailDelayMs">每条间隔（毫秒）</label>
+                      <input id="detailDelayMs" type="number" min="0" max="60000" step="100" value="200">
+                      <p class="field-hint">同一并发通道两次详情请求之间的等待时间。</p>
+                    </div>
+                  </div>
+                </div>
+              </section>
 
               <details class="advanced">
                 <summary>高级设置</summary>
@@ -112,6 +274,14 @@
                   <div class="field">
                     <label for="waitAfterLoadMs">页面加载后等待（毫秒）</label>
                     <input id="waitAfterLoadMs" type="number" min="0" max="30000" step="100" value="800">
+                  </div>
+                  <div class="field field-wide">
+                    <label class="switch">
+                      <input id="keepPageOpen" type="checkbox">
+                      <span class="switch-track" aria-hidden="true"></span>
+                      <span class="switch-label">执行后保留采集标签页</span>
+                    </label>
+                    <p class="field-hint">开启后任务结束不关闭采集标签页；再次执行会复用该标签页，方便先在业务浏览器按 F12 打开 Network 再重跑。实际请求信息也会显示在响应结果下方。</p>
                   </div>
                   <div class="field">
                     <label for="outputDir">结果目录</label>
@@ -158,6 +328,10 @@
                   <code id="configPath" class="path-value">-</code>
                 </div>
                 <div class="status-row">
+                  <span>配置库</span>
+                  <code id="configsPath" class="path-value">-</code>
+                </div>
+                <div class="status-row">
                   <span>结果目录</span>
                   <code id="dataDir" class="path-value">-</code>
                 </div>
@@ -200,10 +374,36 @@
           </div>
 
           <div id="resultMeta" class="result-meta"></div>
+          <details id="requestDetails" class="request-details" hidden>
+            <summary>查看实际请求（Method / URL / Header / Body）</summary>
+            <pre id="requestPreview" class="code-block"></pre>
+          </details>
           <pre id="resultPreview" class="code-block empty">还没有可展示的响应数据</pre>
         </section>
       </main>
     </div>
+
+    <dialog id="configDialog" class="config-dialog" aria-labelledby="configDialogTitle">
+      <form id="configDialogForm" class="config-dialog-form" novalidate>
+        <div class="config-dialog-head">
+          <div>
+            <span class="eyebrow">CONFIG</span>
+            <h2 id="configDialogTitle">新建采集配置</h2>
+          </div>
+          <button id="configDialogClose" class="icon-button" type="button" aria-label="关闭">×</button>
+        </div>
+        <p id="configDialogDescription" class="config-dialog-description"></p>
+        <div class="field">
+          <label for="configDialogName">配置名称 <span class="required">*</span></label>
+          <input id="configDialogName" type="text" maxlength="80" autocomplete="off" placeholder="例如：案件列表 + 详情">
+          <p id="configDialogError" class="dialog-error" role="alert" hidden></p>
+        </div>
+        <div class="config-dialog-actions">
+          <button id="configDialogCancel" class="button button-secondary" type="button">取消</button>
+          <button id="configDialogSubmit" class="button button-primary" type="submit">创建</button>
+        </div>
+      </form>
+    </dialog>
 
     <div id="toastStack" class="toast-stack" aria-live="polite"></div>
     <script src="/app.js"></script>
