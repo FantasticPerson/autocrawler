@@ -1,4 +1,5 @@
 {
+  "type": "api",
   "pageUrl": "https://内网系统地址/首页",
   "apiUrl": "/api/list",
   "method": "GET",
@@ -61,5 +62,39 @@
     "bodyType": "json",
     "concurrency": 2,
     "delayMs": 200
+  },
+  "html": {
+    "intervalMs": 1000,
+    "listScript": "",
+    "saveRaw": false,
+    "render": {
+      "enabled": false,
+      "selector": "",
+      "detailSelector": "",
+      "stableMs": 800,
+      "timeoutMs": 15000,
+      "pollMs": 200
+    },
+    "pagination": {
+      "enabled": false,
+      "mode": "auto",
+      "pageParam": "page",
+      "startPage": 1,
+      "maxPages": 20
+    },
+    "detail": {
+      "enabled": false,
+      "urlField": "detailUrl",
+      "urlTemplate": "",
+      "idField": "id",
+      "script": "",
+      "concurrency": 1,
+      "attachments": {
+        "enabled": false,
+        "field": "attachments",
+        "dir": "attachments",
+        "maxSizeMb": 50
+      }
+    }
   }
 }

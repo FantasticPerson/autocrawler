@@ -1,6 +1,6 @@
 # Autoplay
 
-本地运行的公安浏览器接口采集控制台。数字证书登录仍由人工完成，采集脚本通过 `chrome-remote-interface` 连接公安浏览器暴露的 CDP 端口，在已登录页面的上下文里请求接口。
+本地运行的公安浏览器接口与 HTML 页面采集控制台。数字证书登录仍由人工完成，采集脚本通过 `chrome-remote-interface` 连接公安浏览器暴露的 CDP 端口，在已登录页面的上下文里请求接口或抓取服务端渲染的完整 HTML 页面。
 
 ## 工作方式
 
@@ -17,7 +17,8 @@ Node 本地服务（一键启动浏览器、配置、任务、日志、结果）
 - 不需要 Python。
 - 不启动 Playwright 自带 Chromium，直接复用公安浏览器进程。
 - 网页可一键启动公安浏览器、Chrome、Edge 或 Chromium，并打开 9222 调试端口；采集完成后也可一键关闭。
-- 请求在页面上下文执行，自动携带浏览器 Cookie。
+- 接口请求和 HTML 页面抓取都在页面上下文执行，自动携带浏览器 Cookie。
+- HTML 页面会先解析为结构化对象，再交给人工 JavaScript 脚本提取列表和详情；支持自动分页、详情页抓取和统一爬取间隔；JS 动态渲染的页面可开启渲染抓取，等待 DOM 稳定后读取整个页面 HTML。
 - 结果保存为本地 JSON 文件，敏感请求头不会写入结果文件。
 
 ## 运行前提
@@ -45,7 +46,7 @@ npm install
 npm start
 ```
 
-启动后打开 `http://127.0.0.1:3000`，点击“一键启动 CDP”并完成人工证书登录。需要重新采集时，保持浏览器不关闭，刷新控制台或重新点击“开始请求接口”。
+启动后打开 `http://127.0.0.1:3000`，点击“一键启动 CDP”并完成人工证书登录。需要重新采集时，保持浏览器不关闭，刷新控制台或重新点击“开始采集”。
 
 ## Windows 离线包（GitHub Actions）
 
@@ -71,8 +72,8 @@ npm start
 - 使用独立 Profile（默认 `~/.autoplay-browser-profile`），不会接管日常浏览器；可在“浏览器 Profile 目录”中修改。
 - 启动后会自动打开已填写的“会话页面 URL”（仅支持 http / https）。
 - 如果 9222 端口已经可连接，不会重复启动，会提示“CDP 已连接，无需重复启动”。
-- 一键启动只保存浏览器路径和 Profile 目录，不要求先填完接口配置。
-- 浏览器启动后仍需人工完成数字证书登录；登录完成后确认右上角显示“CDP 已连接”，再点击“开始请求接口”。
+- 一键启动只保存浏览器路径和 Profile 目录，不要求先填完采集配置。
+- 浏览器启动后仍需人工完成数字证书登录；登录完成后确认右上角显示“CDP 已连接”，再点击“开始采集”。
 - 采集完成后点击“关闭 CDP”，会退出整个调试浏览器窗口并释放 9222 端口；下次采集需要重新启动，可能需要重新完成证书登录。
 
 CDP 是浏览器进程内部的调试服务，不能对运行中的浏览器单独开关。要停止 CDP，只能退出带 `--remote-debugging-port` 启动的浏览器；网页上的“关闭 CDP”就是执行这一操作，不是只断开脚本连接。
@@ -109,9 +110,10 @@ Invoke-RestMethod http://127.0.0.1:9222/json/version
 
 ## 控制台配置
 
+- **配置类型**：新建配置时先选择“接口采集”或“HTML 页面采集”，创建后不可修改；旧配置默认按“接口采集”兼容。需要切换类型时请新建或复制配置。
 - **会话页面 URL**：用来检查登录态、建立同源上下文以及一键启动时打开的页面，必须是完整 URL。
 - **请求方法**：支持 `GET`、`POST`、`PUT`、`PATCH`、`DELETE`、`HEAD`。
-- **请求接口地址**：支持 `/api/list` 相对地址或同源绝对地址。跨域地址可能被 CORS 拦截。
+- **请求接口地址 / 列表页面 URL**：接口采集填接口地址；HTML 页面采集填列表页面 URL。都支持相对地址或同源绝对地址，跨域地址可能被 CORS 拦截。
 - **请求参数**：按行配置 key/value，按顺序追加到 URL 的 query string。
 - **请求头**：按行配置 Header。常见名称（Accept、Content-Type、Authorization、Cookie、Token 等）和常见 Accept / Content-Type 值可点击输入框右侧 ▾ 选择，也可直接手动输入。Token 等敏感值只用于当前请求，结果文件中会脱敏。
 - **请求体**：非 `GET` / `HEAD` 生效，支持 `JSON`、`表单`、`纯文本` 三种发送格式（列表与详情请求均可选）。输入可以直接填 JSON，也可以填 `a=1&b=2`，发送前会按所选格式自动转换：选择 `JSON` 时表单字符串会转成 JSON 对象；选择 `表单` 时 JSON 对象（或 `[{ "key": "...", "value": "..." }]` 数组）会转成 URL-encoded；选择 `纯文本` 时原样发送。未配置 `Content-Type` 时自动补对应类型，已配置时以请求头为准。`Accept` 表示期望的响应格式，`Content-Type` 才描述请求体格式，两者没有强制一致关系；默认都为 JSON。
@@ -120,7 +122,129 @@ Invoke-RestMethod http://127.0.0.1:9222/json/version
 - **浏览器程序路径**：留空自动检测公安浏览器 / Chrome / Edge / Chromium；Windows 默认优先识别 `%LOCALAPPDATA%\Qaxbrowser\Application\qaxbrowser.exe`，也可手动填写 exe 完整路径。
 - **浏览器 Profile 目录**：留空使用 `~/.autoplay-browser-profile`，建议使用独立目录存放浏览器会话数据。
 
-### 自动分页：按总数请求全部列表
+### HTML 页面采集（静态响应与渲染抓取）
+
+HTML 页面采集有两种取数方式。默认的静态模式在页面上下文用 `fetch` 请求列表页原始 HTML（适合服务端直接渲染完整内容的页面）；渲染模式会用浏览器真实打开每一页，等 DOM 稳定后读取 `document.documentElement.outerHTML`（适合列表和分页由 JS 动态渲染的页面）。两种方式拿到 HTML 后走同一套结构化与脚本解析：
+
+```text
+抓取完整 HTML -> DOMParser 解析 -> 结构化对象 -> 人工 JS 脚本 -> 列表项 / 详情数据
+```
+
+- **列表页面 URL**：HTML 列表页地址，支持相对路径和同源绝对地址；请求参数、请求头、请求体和请求方法复用上方配置。
+- **列表解析脚本**：必须是合法函数表达式，支持 `async`。返回 `{ items, nextUrl?, hasNext?, totalPages? }`，也可以直接返回数组；每条列表项可用 `detailUrl`（或自定义详情 URL 字段）指向详情页。
+- **默认提取**：列表脚本留空时，会尝试从重复 DOM 分组提取条目和链接，并自动识别下一页；复杂页面建议写人工脚本，字段更稳定。
+- **结果文件保留调试信息（`saveRaw`）**：默认关闭，结果文件只保存业务数据（列表项 `items`、分页统计、详情提取结果）；开启后额外保存浏览器信息、会话页快照、请求摘要、响应详情（`headers`、`extracted`、`structured`、`html`）与每页完整记录，便于排查。字段统一为 `extracted`（脚本输出）与 `structured`（结构化对象），不再使用 `data` 字段。
+- **详情解析脚本**：入参与列表脚本相同，额外提供 `ctx.item`（当前列表项）和 `ctx.index`；返回值需可序列化为 JSON，留空时保存整页结构化对象。
+
+#### HTML 渲染抓取（JS 动态渲染页面）
+
+当列表或分页由前端 JS 动态渲染、原始 HTML 只是空壳时，在 HTML 页面采集配置中开启“渲染抓取”：
+
+- **取数流程**：每页先 `Page.navigate` 打开目标 URL（自动模式为下一页链接，页码模板模式按页码拼 URL），等页面加载完成后轮询 DOM 指纹，连续 `stableMs` 内无变化视为稳定，再执行 `document.documentElement.outerHTML` 抓取并解析。
+- **稳定判定时长（`stableMs`）**：范围 `100--60000`，默认 `800` 毫秒；DOM 连续这么久没有变化才认为渲染完成。
+- **等待稳定超时（`timeoutMs`）**：范围 `500--180000`，默认 `15000` 毫秒；超时后不会失败，仍会抓取当前页面 HTML 继续解析，日志提示超时，并在结果页记录 `render.settled: false`。
+- **稳定检测间隔（`pollMs`）**：范围 `50--5000`，默认 `200` 毫秒；轮询 DOM 指纹的间隔。
+- **等待选择器（`selector`）**：可选；列表页专用，填写后需等该元素出现且 DOM 稳定才抓取，例如 `.list-table tbody tr`，适合列表渲染明显晚于页面加载的场景；详情页不会复用该选择器。
+- **详情等待选择器（`detailSelector`）**：可选；开启详情采集时对详情页生效，例如 `.detail-content`；留空则详情页只按 DOM 稳定判断。
+- **分页限制**：渲染模式通过 URL 导航翻页，要求每一页有独立 URL（自动模式的下一页链接，或页码模板中的 `{{page}}` / 页码参数）；仅靠点击按钮且 URL 不变的翻页无法用渲染模式处理。页码模板分页时页码必须体现在页面 URL 或参数中，配置校验会拦截只写在请求体或 Header 里的页码模板。
+- **详情页**：开启详情采集后，详情页同样走渲染抓取（打开详情 URL → 等稳定 → 抓整页 HTML → 执行详情脚本），等待选择器使用 `detailSelector`。渲染模式下详情页复用同一个采集标签页导航，所以详情并发数会按 1 串行执行（保留同源标签页的登录态，也避免多个页面导航互相打断），配置的并发数大于 1 时以 1 为准并在日志提示。
+
+结构化对象字段包括：`url`、`title`、`lang`、`canonicalUrl`、`meta`、`headings`、`text`、`links`、`images`、`tables`、`lists`、`forms`、`htmlLength`、`nextUrl`。列表和详情脚本都可从 `ctx` 读取：
+
+- `ctx.structured` / `ctx.data`：完整结构化对象
+- `ctx.doc`、`ctx.html`、`ctx.url`、`ctx.stage`：DOM、原始 HTML、实际页面地址与当前阶段（`list` / `detail`）
+- `ctx.title`、`ctx.text`、`ctx.meta`、`ctx.headings`、`ctx.links`、`ctx.images`、`ctx.tables`、`ctx.lists`、`ctx.forms`
+- `ctx.nextUrl`：自动识别出的下一页地址
+- `ctx.index`、`ctx.page`、`ctx.item`：当前页码 / 序号与列表项
+- `ctx.resolveUrl(href)`、`ctx.select(selector)`、`ctx.selectAll(selector)`：地址解析与 DOM 查询辅助方法
+
+列表脚本示例：
+
+```js
+(ctx) => {
+  const items = ctx.selectAll('table.result tbody tr').map((row) => {
+    const link = row.querySelector('a[href]');
+    return {
+      id: row.children[0]?.textContent.trim(),
+      title: link?.textContent.trim(),
+      detailUrl: link?.href
+    };
+  });
+  const next = ctx.select('a[rel="next"]');
+  return {
+    items,
+    nextUrl: next?.getAttribute('href') || null,
+    hasNext: Boolean(next)
+  };
+}
+```
+
+详情脚本示例：
+
+```js
+(ctx) => ({
+  id: ctx.item.id,
+  title: ctx.select('h1')?.textContent.trim(),
+  content: ctx.structured.text,
+  attachments: ctx.selectAll('.attachments a').map((link) => ({
+    name: link.textContent.trim(),
+    url: ctx.resolveUrl(link.getAttribute('href'))
+  }))
+})
+```
+
+#### HTML 调试（查看实际解析的 HTML 并调脚本）
+
+HTML 配置的“HTML 结构化与列表解析脚本”右上角有“调试 HTML 与脚本”按钮。调试面板按当前表单配置（未保存也生效）走与正式采集完全一致的取数路径，抓取一次页面并把**实际被解析的那份 HTML** 显示在左侧：静态模式是响应原文，开启渲染抓取时是页面稳定后的 `document.documentElement.outerHTML`。到这里调脚本，看到的 DOM 与正式解析时一致，不用再去浏览器里对照页面。
+
+- **调试目标**：可选列表页或详情页；详情页需填写一条列表项的详情 URL（支持相对路径）。列表页抓取第一页（页码模板模式按起始页）。
+- **运行脚本**：修改右侧脚本后点击“运行脚本”，会在已抓取的同一份 HTML 上用浏览器内 `DOMParser` 和同一套解析逻辑重跑，不重新抓取；结果区展示脚本输出（`extracted`），脚本报错或语法错误会在错误条中显示。
+- **应用到配置**：把当前调试脚本写回对应表单字段（列表脚本或详情脚本），之后记得点击“保存配置”。
+- **调试快照**：每次“抓取 HTML”会在服务进程内存中保留最近 10 份快照（以 `debugId` 引用），服务重启或快照过期后需重新抓取。
+- **接口**：`POST /api/html/debug/capture`（抓取并返回 HTML、结构化摘要、脚本结果）与 `POST /api/html/debug/parse`（按 `debugId` 与脚本重跑解析）。
+
+#### HTML 自动分页与爬取间隔
+
+HTML 自动分页支持两种方式：
+
+- **自动识别下一页**：优先跟随列表脚本返回的 `nextUrl`，其次识别页面中的 `<link rel="next">`、`<a rel="next">` 或“下一页 / 下页 / 后一页 / next”等链接。脚本返回 `hasNext: false`、`totalPages` 达到上限、无下一页、下一页地址重复或达到最大页数时停止。
+- **页码模板**：从起始页开始递增请求，可在列表页面 URL、参数、Header 或请求体中使用 `{{page}}` 占位符；未写占位符时，会自动更新与“页码参数名”同名的字段。
+- **最大页数**：范围 `1--1000`，默认 `20`，用于防止分页死循环。
+- **爬取间隔（毫秒）**：范围 `0--60000`，默认 `1000`；分页请求与详情请求共用该间隔，并发采集时每个并发通道独立等待。
+
+分页过程中某一页出现 HTTP 错误、网络错误、脚本错误或登录失效会中止任务，并返回失败页码、实际请求和响应。关闭自动分页时只抓取单个列表页。
+
+#### HTML 详情页采集
+
+开启后会在列表采集（含全部分页）完成后，逐条抓取详情页并复用同一套结构化与详情脚本：
+
+- **详情 URL 字段**：从每条列表项中按点号路径读取 URL，默认 `detailUrl`，如 `link.href`；相对地址按所在列表页地址解析。
+- **条目 ID 字段**：默认 `id`，用于替换详情 URL 模板中的 `{{id}}`。
+- **详情 URL 模板**：可选；填写后优先按模板生成 URL，必须包含 `{{id}}`。模板可写绝对地址，也可写相对列表页的路径。
+- **详情并发数**：范围 `1--10`，默认 `1`；详情请求为 GET，复用列表请求头并自动携带浏览器 Cookie。开启渲染抓取时详情页复用同一采集标签页，实际并发固定为 1。
+
+单条详情失败（HTTP 错误、网络错误或详情脚本执行失败）不会中断整批任务，会记录到该条目的 `error` 字段并继续；列表项缺少 ID / 详情 URL 时跳过并计入 `skipped`；详情页返回 401 / 403 或登录页时立即中止整批任务并提示重新登录。
+
+**详情附件下载**（`detail.attachments.enabled`，默认关闭）：哪些文件要下载完全由详情脚本决定——脚本在返回值里给出附件字段（默认 `attachments`），每项可以是 URL 字符串，或 `{ name, url }` 对象：
+
+```js
+(ctx) => ({
+  title: ctx.select('h1')?.textContent.trim(),
+  attachments: ctx.selectAll('.attachments a').map((link) => ({
+    name: link.textContent.trim(),
+    url: link.getAttribute('href')
+  }))
+})
+```
+
+- 下载在页面上下文用 `fetch`（自动携带浏览器 Cookie）完成，不经过系统下载器；相对附件地址按详情页地址解析。
+- 默认保存到 `<结果目录>/attachments/<任务时间戳>/`，文件名优先用脚本给的 `name`（无扩展名时按响应类型或 URL 补全），其次 `Content-Disposition` 文件名，最后 URL 文件名；非法字符、重名自动处理。
+- 单文件默认上限 50 MB（`maxSizeMb`，范围 1--200），超限记为失败并跳过；单条附件失败只在该条 `attachments` 里记 `error`，不影响详情与其余附件。
+- 结果写在每条详情的 `attachments` 数组里：成功项 `{ name, url, file, sizeBytes, ok: true }`，失败项 `{ name, url, ok: false, error }`；`file` 是相对结果目录的路径。
+- 附件保存目录（`dir`，默认 `attachments`）必须为结果目录下的相对路径，不能是绝对路径或包含 `..`。
+- 有成功下载附件时，控制台的“下载结果包（ZIP）”会把结果 JSON 与 `attachments/...` 一起打包下载；没有附件时仍直接下载结果 JSON。
+
+### 接口自动分页：按总数请求全部列表
 
 在“自动分页”区域打开开关后，首次请求会读取响应中的总数，自动计算总页数并依次请求其余页码，最后合并全部列表项：
 
@@ -132,7 +256,7 @@ Invoke-RestMethod http://127.0.0.1:9222/json/version
 
 分页请求会依次执行，某一页出现 HTTP 错误、网络错误或登录失效会中止任务，并在错误详情中返回失败页码、实际请求和响应；列表响应不是 JSON 时返回 `PAGINATION_RESPONSE_NOT_JSON`。关闭自动分页时仍保持原来的单次列表请求行为。
 
-### 两步采集：列表 + 详情
+### 接口两步采集：列表 + 详情
 
 在“详情采集”区域打开开关后，一次任务会先请求上面的列表接口（如开启自动分页则先合并全部页），再按列表中的 ID 逐条请求详情接口：
 
@@ -147,10 +271,10 @@ Invoke-RestMethod http://127.0.0.1:9222/json/version
 
 ## 多配置管理
 
-控制台配置区顶部可以管理多套采集配置，适合“不同接口列表 + 各自详情请求”等场景：
+控制台配置区顶部可以管理多套采集配置，适合“不同接口列表 + 各自详情请求”或“多个 HTML 列表页 + 各自解析脚本”等场景。每个配置都有固定类型（`api` 或 `html`），创建后不可修改：
 
 - **切换**：从“当前采集配置”下拉框选择一份配置，确认后会加载并激活该配置。
-- **新建**：创建一份空白配置并立即切换过去；当前有未保存修改时会先确认。
+- **新建**：先选择配置类型，再创建一份空白配置并立即切换过去；当前有未保存修改时会先确认。
 - **复制当前**：把当前表单中的所有设置（包括尚未保存的修改）复制成一份新配置。
 - **重命名**：只修改配置名称，不改变表单内容和未保存状态。
 - **删除**：删除当前配置并自动切到剩余配置；为防误删，至少保留一份配置。
@@ -162,7 +286,7 @@ Invoke-RestMethod http://127.0.0.1:9222/json/version
 - `config.json`：始终镜像当前激活配置，保持命令行运行和旧版本兼容。
 - 首次升级时，如果只有旧的 `config.json`，会自动迁移为“默认配置”，无需手动转换。
 
-点击“保存配置”只更新当前激活配置；点击“开始请求接口”也会先把当前表单保存到当前激活配置。`configs.json` 与 `config.json` 都已加入 `.gitignore`，其中可能包含 Token 等敏感 Header，不要提交或外传。
+点击“保存配置”只更新当前激活配置；点击“开始采集 / 开始抓取 HTML”也会先把当前表单保存到当前激活配置。`configs.json` 与 `config.json` 都已加入 `.gitignore`，其中可能包含 Token 等敏感 Header，不要提交或外传。
 
 ## 结果文件
 
@@ -175,6 +299,10 @@ Invoke-RestMethod http://127.0.0.1:9222/json/version
 - 耗时和浏览器版本
 - 启用自动分页时额外包含 `pagination`：`total`、`totalPages`、`pageSize`、`startPage`、`endPage`、`requestedPages`、`pages`（每页状态、地址、耗时、条数与请求 / 响应）以及合并后的 `items`
 - 启用详情采集时额外包含 `detail`：`total`、`succeeded`、`failed`、`skipped` 统计和 `items` 数组；每个条目包含 `index`、`id`、`ok`、`status`、`durationMs`、`request`、`response`（完整详情数据）或 `error`
+- HTML 采集结果默认只保存业务数据：`id`、`startedAt`、`finishedAt`、`durationMs`、`configType`、列表脚本输出 `items`，以及开启时的 `pagination` 统计（`enabled`、`mode`、`maxPages`、`totalPages`、`requestedPages`、`stopReason`、`itemCount`）与 `detail` 业务数据（`total`、`succeeded`、`failed`、`skipped`、`items`）
+- `detail.items` 每条默认只保留 `{ index, id, ok, extracted }`（`extracted` 为详情脚本输出，脚本留空时为整页结构化对象），失败项为 `{ index, id, ok: false, error }`；开启附件下载后成功项额外带 `attachments` 数组（`name`、`url`、`file`、`sizeBytes`、`ok` 或 `error`）；不包含 `response`、`request`、`url`、`headers`、`html`、`structured`
+- 默认结果不再包含 `response`/`request`/`page`/`browser`，也不会出现 `response.extracted.items` 与 `items` 重复的列表数据
+- 开启 `html.saveRaw` 后额外写入调试信息：`browser`、`page`（会话页快照）、`request`（第一页请求摘要）、`response`（第一页响应，含 `extracted`、`structured`、`html`；开启分页时为第一页元信息，避免与 `pagination.pages[0]` 重复）、`pagination.pages`（每页完整记录，含 `request`、`response`、`render`）、`detail` 的配置回显与每条详情的 `url`、`status`、`durationMs`、`request`、`response`
 
 控制台会展示列表响应预览、分页统计、详情统计以及实际发出的请求（Method、完整 URL、脱敏后的 Header、Body），完整列表、各页数据与逐条详情通过“下载原始结果”导出。
 
@@ -207,7 +335,7 @@ npm test
 npm run check
 ```
 
-`npm test` 覆盖配置标准化、多配置迁移与管理、非法请求体、登录态识别、请求表达式生成、自动分页（总数计算、占位符、后续页失败）、两级采集（路径提取、`{{id}}` 占位符、并发与登录失效中止）以及浏览器路径、Profile 和启动参数解析；`npm run check` 检查服务端、浏览器启动模块与前端脚本语法。
+`npm test` 覆盖配置标准化与类型不可修改、多配置迁移与管理、非法请求体、登录态识别、请求表达式生成、接口自动分页（总数计算、占位符、后续页失败）、接口两级采集（路径提取、`{{id}}` 占位符、并发与登录失效中止）、HTML 结构化与脚本执行、HTML 自动 / 模板分页、详情并发与失败继续、渲染抓取（页面稳定等待、超时兜底、渲染表达式与分页导航）、HTML 调试（实际 HTML 抓取、脚本重跑与语法错误识别）、详情附件下载（字段读取、命名与重名、超限与失败继续）、结果落盘开关（默认仅业务数据与 saveRaw 调试信息），以及浏览器路径、Profile 和启动参数解析；`npm run check` 检查服务端、浏览器启动模块、HTML 运行时与前端脚本语法。
 
 ## 安全与限制
 
@@ -217,4 +345,4 @@ npm run check
 - 公安浏览器可能自行关闭远程调试或修改协议行为，因此仍需在内网机器实测；若一键启动后 15 秒内未打开 9222，请改用手动启动命令并排查安全策略。
 - `9222` 只应监听本机，不要把调试端口暴露到内网其他机器。
 - 本工具默认只监听 `127.0.0.1`，一键启动接口只接受同源请求；如需远程访问，需要额外增加身份认证和访问控制。
-- 接口必须允许在公安浏览器已登录页面上下文中访问；跨域或受 CSP 限制的接口需要单独处理。
+- 接口与 HTML 页面必须允许在公安浏览器已登录页面上下文中访问；跨域或受 CSP 限制的地址需要单独处理。

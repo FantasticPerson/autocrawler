@@ -17,16 +17,26 @@ async function main() {
 
   const summary = {
     ok: true,
+    configType: result.configType || 'api',
     status: result.response.status,
     contentType: result.response.contentType,
     durationMs: result.durationMs,
     outputFile: result.outputFile
   };
 
+  if (result.configType === 'html') {
+    summary.listCount = result.listCount;
+  }
+
   if (result.pagination && result.pagination.enabled) {
     summary.pagination = {
-      total: result.pagination.total,
-      totalPages: result.pagination.totalPages,
+      ...(result.configType === 'html'
+        ? {
+            mode: result.pagination.mode,
+            stopReason: result.pagination.stopReason
+          }
+        : { total: result.pagination.total }),
+      ...(result.pagination.totalPages != null ? { totalPages: result.pagination.totalPages } : {}),
       requestedPages: result.pagination.requestedPages,
       itemCount: result.pagination.itemCount
     };

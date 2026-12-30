@@ -5,6 +5,7 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const http = require('http');
 const path = require('path');
+const yazl = require('yazl');
 
 const { launchBrowser } = require('./lib/browser');
 const cdp = require('./lib/cdp');
@@ -22,13 +23,14 @@ const {
   saveConfig,
   updateConfig
 } = require('./lib/config');
-const { runCrawl } = require('./lib/crawler');
+const { debugHtmlCapture, debugHtmlParse, runCrawl } = require('./lib/crawler');
 
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_RUNS = 30;
+const MAX_DEBUG_CAPTURES = 10;
 const BROWSER_START_TIMEOUT_MS = 15000;
 const BROWSER_START_POLL_MS = 300;
 const BROWSER_STOP_TIMEOUT_MS = 6000;
@@ -36,6 +38,7 @@ const BROWSER_STOP_POLL_MS = 200;
 
 const runs = new Map();
 const runOrder = [];
+const debugCaptures = new Map();
 let browserStartTask = null;
 let browserStopTask = null;
 
@@ -61,11 +64,13 @@ function appendLog(run, message) {
 }
 
 function serializeRun(run) {
+  const attachmentFiles = collectRunAttachmentFiles(run.result);
   const result = run.result
     ? {
         ...run.result,
         outputFile: path.basename(run.result.outputFile),
-        downloadUrl: `/api/runs/${run.id}/download`
+        downloadUrl: `/api/runs/${run.id}/download`,
+        downloadKind: attachmentFiles.length ? 'zip' : 'json'
       }
     : null;
 
@@ -493,6 +498,58 @@ async function handleCreateRun(req, res, body) {
   sendJson(res, 202, { ok: true, runId: id, status: run.status });
 }
 
+function cacheDebugCapture(record) {
+  const id = crypto.randomUUID();
+  debugCaptures.set(id, record);
+  while (debugCaptures.size > MAX_DEBUG_CAPTURES) {
+    const oldest = debugCaptures.keys().next().value;
+    debugCaptures.delete(oldest);
+  }
+  return id;
+}
+
+async function handleHtmlDebugCapture(req, res, body) {
+  const input = body && typeof body === 'object' ? body : {};
+  const result = await debugHtmlCapture(input.config || input, {
+    stage: input.stage,
+    url: input.url,
+    script: input.script,
+    index: input.index,
+    item: input.item
+  });
+  const debugId = cacheDebugCapture({
+    html: result.html,
+    baseUrl: result.url || (result.page && result.page.url) || '',
+    stage: result.stage,
+    index: input.index == null ? 1 : Number(input.index),
+    item: input.item === undefined ? null : input.item
+  });
+  sendJson(res, 200, { ...result, debugId });
+}
+
+async function handleHtmlDebugParse(req, res, body) {
+  const input = body && typeof body === 'object' ? body : {};
+  let snapshot = null;
+  if (input.debugId) {
+    snapshot = debugCaptures.get(String(input.debugId)) || null;
+    if (!snapshot) {
+      const error = new Error('调试快照已过期，请重新抓取 HTML');
+      error.code = 'NOT_FOUND';
+      error.status = 404;
+      throw error;
+    }
+  }
+  const result = await debugHtmlParse({
+    html: snapshot ? snapshot.html : input.html,
+    baseUrl: input.baseUrl || (snapshot ? snapshot.baseUrl : ''),
+    script: input.script,
+    stage: input.stage || (snapshot ? snapshot.stage : 'list'),
+    index: input.index == null && snapshot ? snapshot.index : input.index,
+    item: input.item === undefined && snapshot ? snapshot.item : input.item
+  });
+  sendJson(res, 200, result);
+}
+
 async function handleDownload(req, res, id) {
   const run = runs.get(id);
   if (!run || !run.result || !run.result.outputFile) {
@@ -501,7 +558,12 @@ async function handleDownload(req, res, id) {
   }
 
   const filePath = run.result.outputFile;
+  const attachmentFiles = collectRunAttachmentFiles(run.result);
   try {
+    if (attachmentFiles.length) {
+      await streamZipDownload(res, filePath, attachmentFiles);
+      return;
+    }
     const stat = await fsp.stat(filePath);
     res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
@@ -514,6 +576,56 @@ async function handleDownload(req, res, id) {
   } catch (error) {
     sendError(res, 404, Object.assign(error, { code: 'NOT_FOUND' }));
   }
+}
+
+function collectRunAttachmentFiles(result) {
+  return result && Array.isArray(result.attachmentFiles) ? result.attachmentFiles : [];
+}
+
+async function streamZipDownload(res, resultFilePath, relativeAttachmentFiles) {
+  const baseDir = path.resolve(path.dirname(resultFilePath));
+  const zipName = `${path.basename(resultFilePath, path.extname(resultFilePath))}.zip`;
+  const zip = new yazl.ZipFile();
+  const entries = [];
+
+  for (const relativeFile of relativeAttachmentFiles) {
+    const absoluteFile = path.resolve(baseDir, relativeFile);
+    if (!absoluteFile.startsWith(`${baseDir}${path.sep}`)) {
+      continue;
+    }
+    try {
+      const stat = await fsp.stat(absoluteFile);
+      if (stat.isFile()) {
+        entries.push({
+          absoluteFile,
+          entryName: String(relativeFile).split(path.sep).join('/')
+        });
+      }
+    } catch {
+      // 附件不存在时跳过，不影响结果 JSON 下载。
+    }
+  }
+
+  res.writeHead(200, {
+    'Content-Type': 'application/zip',
+    'Content-Disposition': `attachment; filename="${zipName}"`,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff'
+  });
+
+  zip.addFile(resultFilePath, path.basename(resultFilePath));
+  for (const entry of entries) {
+    zip.addFile(entry.absoluteFile, entry.entryName);
+  }
+  zip.outputStream.on('error', () => {
+    try {
+      res.end();
+    } catch {
+      // 响应已结束，忽略。
+    }
+  });
+  zip.outputStream.pipe(res);
+  zip.end();
 }
 
 async function serveStatic(req, res, pathname) {
@@ -637,6 +749,18 @@ async function handleApi(req, res, url) {
   if (req.method === 'POST' && pathname === '/api/crawl') {
     const body = await readJsonBody(req);
     await handleCreateRun(req, res, body);
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/html/debug/capture') {
+    const body = await readJsonBody(req);
+    await handleHtmlDebugCapture(req, res, body);
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/html/debug/parse') {
+    const body = await readJsonBody(req);
+    await handleHtmlDebugParse(req, res, body);
     return;
   }
 

@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Autoplay · 接口采集控制台</title>
+    <title>Autoplay · 采集控制台</title>
     <link rel="stylesheet" href="/style.css">
   </head>
   <body>
@@ -13,7 +13,7 @@
           <div class="brand-mark" aria-hidden="true">A</div>
           <div>
             <h1>Autoplay</h1>
-            <p>公安浏览器接口采集控制台</p>
+            <p>公安浏览器接口与 HTML 页面采集控制台</p>
           </div>
         </div>
         <div class="topbar-actions">
@@ -32,9 +32,9 @@
           <section class="panel config-panel">
             <div class="panel-header">
               <div>
-                <span class="eyebrow">REQUEST</span>
-                <h2>接口采集配置</h2>
-                <p class="panel-description">先进入已登录的会话页面，再在页面上下文中请求接口。开启自动分页后，会按响应总数自动请求全部页码；开启详情采集后，会按列表中的 ID 逐条请求详情接口。Cookie 会由浏览器自动携带。</p>
+                <span class="eyebrow">CRAWLER</span>
+                <h2 id="configPanelTitle">接口采集配置</h2>
+                <p id="configPanelDescription" class="panel-description">先进入已登录的会话页面，再在页面上下文中请求接口。开启自动分页后，会按响应总数自动请求全部页码；开启详情采集后，会按列表中的 ID 逐条请求详情接口。Cookie 会由浏览器自动携带。</p>
               </div>
               <button id="saveConfig" class="button button-secondary" type="button">保存配置</button>
             </div>
@@ -43,6 +43,7 @@
               <div class="config-manager-field">
                 <div class="config-manager-label-row">
                   <label for="configSelect">当前采集配置</label>
+                  <span id="configTypeBadge" class="badge badge-info config-type-badge">接口采集</span>
                   <span id="configDirtyBadge" class="badge badge-info config-dirty-badge" hidden>有未保存修改</span>
                 </div>
                 <select id="configSelect" class="config-select" aria-describedby="configMeta"></select>
@@ -60,7 +61,7 @@
               <div class="field">
                 <label for="pageUrl">会话页面 URL <span class="required">*</span></label>
                 <input id="pageUrl" name="pageUrl" type="url" spellcheck="false" autocomplete="off" placeholder="https://内网系统地址/首页">
-                <p class="field-hint">用这个页面确认登录态，并作为相对接口地址的基准。</p>
+                <p id="pageUrlHint" class="field-hint">用这个页面确认登录态，并作为相对接口地址的基准。</p>
               </div>
 
               <div class="endpoint-row">
@@ -76,33 +77,33 @@
                   </select>
                 </div>
                 <div class="field">
-                  <label for="apiUrl">请求接口地址 <span class="required">*</span></label>
+                  <label for="apiUrl"><span id="apiUrlLabel">请求接口地址</span> <span class="required">*</span></label>
                   <input id="apiUrl" name="apiUrl" type="text" spellcheck="false" autocomplete="off" placeholder="/api/list 或 https://内网系统地址/api/list">
-                  <p class="field-hint">支持相对路径和同源绝对地址；跨域接口可能被浏览器 CORS 策略拦截。</p>
+                  <p id="apiUrlHint" class="field-hint">支持相对路径和同源绝对地址；跨域接口可能被浏览器 CORS 策略拦截。</p>
                 </div>
               </div>
 
               <div class="field-block">
                 <div class="field-header">
-                  <label>请求参数</label>
+                  <label id="queryParamsLabel">请求参数</label>
                   <button id="addQueryParam" class="text-button" type="button">+ 添加参数</button>
                 </div>
                 <div id="queryParams" class="kv-list"></div>
-                <p class="field-hint">按顺序拼接到 URL 的 query string，适合 GET 查询条件或分页参数。</p>
+                <p id="queryParamsHint" class="field-hint">按顺序拼接到 URL 的 query string，适合 GET 查询条件或分页参数。</p>
               </div>
 
               <div class="field-block">
                 <div class="field-header">
-                  <label>请求头</label>
+                  <label id="headersLabel">请求头</label>
                   <button id="addHeaderParam" class="text-button" type="button">+ 添加 Header</button>
                 </div>
                 <div id="headerParams" class="kv-list"></div>
-                <p class="field-hint">点击输入框右侧 ▾ 选择常见 Header 或常见值，也可以直接手动输入任意内容。</p>
+                <p id="headersHint" class="field-hint">点击输入框右侧 ▾ 选择常见 Header 或常见值，也可以直接手动输入任意内容。</p>
               </div>
 
               <div id="bodyBlock" class="field-block">
                 <div class="field-header">
-                  <label for="body">请求体</label>
+                  <label id="bodyLabel" for="body">请求体</label>
                   <div class="field-header-actions">
                     <select id="bodyType" class="inline-select" aria-label="请求体类型">
                       <option value="json">JSON</option>
@@ -113,10 +114,10 @@
                   </div>
                 </div>
                 <textarea id="body" name="body" rows="6" spellcheck="false" placeholder='{"pageNo": 1, "pageSize": 20}'></textarea>
-                <p class="field-hint">可直接输入 JSON 或 a=1&amp;b=2，发送时会按所选格式自动转换并补全对应 Content-Type；已配置 Content-Type 时以请求头为准。Accept 表示期望的响应格式，与请求体格式无强制关系。</p>
+                <p id="bodyHint" class="field-hint">可直接输入 JSON 或 a=1&amp;b=2，发送时会按所选格式自动转换并补全对应 Content-Type；已配置 Content-Type 时以请求头为准。Accept 表示期望的响应格式，与请求体格式无强制关系。</p>
               </div>
 
-              <section class="detail-section pagination-section" aria-labelledby="paginationTitle">
+              <section id="apiPaginationSection" class="detail-section pagination-section api-only" aria-labelledby="paginationTitle">
                 <div class="detail-head">
                   <div>
                     <h3 id="paginationTitle">自动分页</h3>
@@ -158,7 +159,7 @@
                 </div>
               </section>
 
-              <section class="detail-section" aria-labelledby="detailTitle">
+              <section id="apiDetailSection" class="detail-section api-only" aria-labelledby="detailTitle">
                 <div class="detail-head">
                   <div>
                     <h3 id="detailTitle">详情采集</h3>
@@ -254,6 +255,186 @@
                 </div>
               </section>
 
+              <section id="htmlRenderSection" class="detail-section html-only" aria-labelledby="htmlRenderTitle" hidden>
+                <div class="detail-head">
+                  <div>
+                    <h3 id="htmlRenderTitle">页面渲染抓取</h3>
+                    <p class="field-hint">适合列表和分页由 JS 动态渲染的页面：每页用浏览器真实打开 URL，等 DOM 稳定后抓取整个页面 HTML，再交给结构化与解析脚本。</p>
+                  </div>
+                  <label class="switch">
+                    <input id="htmlRenderEnabled" type="checkbox">
+                    <span class="switch-track" aria-hidden="true"></span>
+                    <span class="switch-label">启用渲染抓取</span>
+                  </label>
+                </div>
+
+                <div id="htmlRenderFields" class="detail-grid" hidden>
+                  <div class="field">
+                    <label for="htmlRenderStableMs">稳定判定时长（毫秒）</label>
+                    <input id="htmlRenderStableMs" type="number" min="100" max="60000" step="100" value="800">
+                    <p class="field-hint">DOM 连续多久没有变化视为页面稳定，常用 500--1500。</p>
+                  </div>
+                  <div class="field">
+                    <label for="htmlRenderTimeoutMs">等待稳定超时（毫秒）</label>
+                    <input id="htmlRenderTimeoutMs" type="number" min="500" max="180000" step="500" value="15000">
+                    <p class="field-hint">超时后仍会抓取当前页面 HTML 继续解析，并在日志里提示。</p>
+                  </div>
+                  <div class="field">
+                    <label for="htmlRenderPollMs">稳定检测间隔（毫秒）</label>
+                    <input id="htmlRenderPollMs" type="number" min="50" max="5000" step="50" value="200">
+                    <p class="field-hint">轮询 DOM 指纹的间隔，越小越灵敏，开销也略高。</p>
+                  </div>
+                  <div class="field">
+                    <label for="htmlRenderSelector">等待选择器（可选）</label>
+                    <input id="htmlRenderSelector" type="text" spellcheck="false" autocomplete="off" placeholder="例如 .list-table tbody tr">
+                    <p class="field-hint">列表页专用；填写后需等该元素出现且 DOM 稳定才抓取，详情页不会复用这个选择器。</p>
+                  </div>
+                  <div class="field">
+                    <label for="htmlRenderDetailSelector">详情等待选择器（可选）</label>
+                    <input id="htmlRenderDetailSelector" type="text" spellcheck="false" autocomplete="off" placeholder="例如 .detail-content">
+                    <p class="field-hint">开启详情采集时生效；留空则详情页只按 DOM 稳定判断。</p>
+                  </div>
+                </div>
+              </section>
+
+              <section id="htmlScriptSection" class="detail-section html-only" aria-labelledby="htmlScriptTitle" hidden>
+                <div class="detail-head">
+                  <div>
+                    <h3 id="htmlScriptTitle">HTML 结构化与列表解析脚本</h3>
+                    <p class="field-hint">完整 HTML 会先解析成结构化对象，再交给人工脚本提取。脚本入参为 <code>ctx</code>：可用 <code>ctx.structured</code>（或 <code>ctx.data</code>）、<code>ctx.doc</code>、<code>ctx.html</code>、<code>ctx.links</code>、<code>ctx.select()</code> 等；留空时自动提取重复列表项和下一页链接。</p>
+                  </div>
+                  <button id="openHtmlDebug" class="button button-secondary" type="button">调试 HTML 与脚本</button>
+                </div>
+                <div class="field script-field">
+                  <label for="htmlListScript">列表解析脚本</label>
+                  <textarea id="htmlListScript" rows="11" spellcheck="false" placeholder="(ctx) => {&#10;  const items = ctx.selectAll('.list-item').map((el) => ({&#10;    title: el.querySelector('h3')?.textContent.trim(),&#10;    date: el.querySelector('.date')?.textContent.trim(),&#10;    detailUrl: el.querySelector('a')?.href&#10;  }));&#10;  return { items, nextUrl: ctx.select('a.next')?.href || null };&#10;}"></textarea>
+                  <p class="field-hint">支持 <code>async</code>。返回 <code>{ items, nextUrl?, hasNext?, totalPages? }</code>，也可直接返回数组。每条数据可用 <code>detailUrl</code>（或自定义详情 URL 字段）指向详情页；全部提取结果需可序列化为 JSON。</p>
+                </div>
+                <div class="detail-head">
+                  <label class="switch">
+                    <input id="htmlSaveRaw" type="checkbox">
+                    <span class="switch-track" aria-hidden="true"></span>
+                    <span class="switch-label">结果文件保留调试信息（响应、请求、原始 HTML 与结构化对象）</span>
+                  </label>
+                </div>
+                <p class="field-hint">默认关闭：结果文件只包含业务数据（列表项 <code>items</code>、详情提取结果与分页 / 详情统计）；开启后额外保存浏览器信息、会话页快照、请求摘要、响应详情（含 <code>headers</code>、<code>structured</code> 与 <code>html</code>）以及每页完整记录，便于排查。</p>
+              </section>
+
+              <section id="htmlPaginationSection" class="detail-section pagination-section html-only" aria-labelledby="htmlPaginationTitle" hidden>
+                <div class="detail-head">
+                  <div>
+                    <h3 id="htmlPaginationTitle">自动分页与爬取间隔</h3>
+                    <p class="field-hint">自动识别下一页时会跟随脚本返回的 <code>nextUrl</code> 或页面中的“下一页”链接；页码模板分页会在列表页面 URL、参数、Header 或请求体中使用 <code>{{page}}</code>，或自动更新与页码参数同名的字段。</p>
+                  </div>
+                  <label class="switch">
+                    <input id="htmlPaginationEnabled" type="checkbox">
+                    <span class="switch-track" aria-hidden="true"></span>
+                    <span class="switch-label">启用自动分页</span>
+                  </label>
+                </div>
+
+                <div id="htmlPaginationFields" class="detail-grid" hidden>
+                  <div class="field">
+                    <label for="htmlPaginationMode">分页方式</label>
+                    <select id="htmlPaginationMode">
+                      <option value="auto">自动识别下一页</option>
+                      <option value="template">页码模板</option>
+                    </select>
+                    <p class="field-hint">自动模式按下一页链接顺序抓取；页码模板按起始页递增请求。</p>
+                  </div>
+                  <div class="field">
+                    <label for="htmlMaxPages">最大页数</label>
+                    <input id="htmlMaxPages" type="number" min="1" max="1000" step="1" value="20">
+                    <p class="field-hint">防止死循环；脚本可返回 <code>totalPages</code> 或 <code>hasNext: false</code> 提前停止。</p>
+                  </div>
+                  <div id="htmlPageParamField" class="field html-template-only">
+                    <label for="htmlPageParam">页码参数名</label>
+                    <input id="htmlPageParam" type="text" spellcheck="false" autocomplete="off" value="page" placeholder="page / pageNo">
+                    <p class="field-hint">未写占位符时，自动更新列表中同名的 URL query、参数、Header、JSON 或表单字段。</p>
+                  </div>
+                  <div id="htmlStartPageField" class="field html-template-only">
+                    <label for="htmlStartPage">起始页</label>
+                    <input id="htmlStartPage" type="number" min="0" step="1" value="1">
+                    <p class="field-hint">首次请求使用的页码，常见为 1，也支持从 0 开始。</p>
+                  </div>
+                </div>
+
+                <div class="detail-grid html-crawl-options">
+                  <div class="field">
+                    <label for="htmlIntervalMs">爬取间隔（毫秒）</label>
+                    <input id="htmlIntervalMs" type="number" min="0" max="60000" step="100" value="1000">
+                    <p class="field-hint">分页与详情请求共用；详情并发时按每条并发通道计算，范围 0--60000。</p>
+                  </div>
+                </div>
+              </section>
+
+              <section id="htmlDetailSection" class="detail-section html-only" aria-labelledby="htmlDetailTitle" hidden>
+                <div class="detail-head">
+                  <div>
+                    <h3 id="htmlDetailTitle">HTML 详情页采集</h3>
+                    <p class="field-hint">从列表项中取详情 URL（或按 ID 生成 URL），逐页抓取完整 HTML，再复用结构化结果和详情解析脚本。详情请求复用上方列表请求头并自动携带浏览器 Cookie。</p>
+                  </div>
+                  <label class="switch">
+                    <input id="htmlDetailEnabled" type="checkbox">
+                    <span class="switch-track" aria-hidden="true"></span>
+                    <span class="switch-label">启用详情页抓取</span>
+                  </label>
+                </div>
+
+                <div id="htmlDetailFields" class="detail-grid" hidden>
+                  <div class="field">
+                    <label for="htmlDetailUrlField">详情 URL 字段</label>
+                    <input id="htmlDetailUrlField" type="text" spellcheck="false" autocomplete="off" value="detailUrl" placeholder="detailUrl">
+                    <p class="field-hint">从每条列表项中取 URL，支持点号路径，如 <code>detailUrl</code>、<code>link.href</code>；相对地址按所在列表页解析。</p>
+                  </div>
+                  <div class="field">
+                    <label for="htmlDetailIdField">条目 ID 字段</label>
+                    <input id="htmlDetailIdField" type="text" spellcheck="false" autocomplete="off" value="id" placeholder="id">
+                    <p class="field-hint">设置详情 URL 模板后，<code>{{id}}</code> 会替换该字段的值。</p>
+                  </div>
+                  <div class="field field-wide">
+                    <label for="htmlDetailUrlTemplate">详情 URL 模板</label>
+                    <input id="htmlDetailUrlTemplate" type="text" spellcheck="false" autocomplete="off" placeholder="可留空，如 https://内网系统地址/detail/{{id}}">
+                    <p class="field-hint">可选。填写后优先用模板生成详情 URL，必须包含 <code>{{id}}</code> 占位符。</p>
+                  </div>
+                  <div class="field field-wide script-field">
+                    <label for="htmlDetailScript">详情解析脚本</label>
+                    <textarea id="htmlDetailScript" rows="9" spellcheck="false" placeholder="(ctx) => ({&#10;  title: ctx.select('h1')?.textContent.trim(),&#10;  content: ctx.structured.text,&#10;  attachments: ctx.selectAll('.attachment a').map((a) => a.href)&#10;})"></textarea>
+                    <p class="field-hint">入参与列表脚本相同，额外提供 <code>ctx.item</code>（对应列表项）和 <code>ctx.index</code>。留空时保存整页结构化对象。</p>
+                  </div>
+                  <div class="field">
+                    <label for="htmlDetailConcurrency">详情并发数</label>
+                    <input id="htmlDetailConcurrency" type="number" min="1" max="10" step="1" value="1">
+                    <p class="field-hint">同时抓取的详情页数量，范围 1--10；默认 1 更稳妥。</p>
+                  </div>
+                  <div class="field field-wide">
+                    <label class="switch">
+                      <input id="htmlDetailAttachmentsEnabled" type="checkbox">
+                      <span class="switch-track" aria-hidden="true"></span>
+                      <span class="switch-label">下载详情附件</span>
+                    </label>
+                    <p class="field-hint">从详情脚本输出的附件字段读取链接并下载，每项支持 URL 字符串或 <code>{ name, url }</code>，保存到结果目录下的子目录，结果记录在每条详情的 <code>attachments</code> 字段。</p>
+                  </div>
+                  <div id="htmlDetailAttachmentsFields" class="detail-grid field-wide" hidden>
+                    <div class="field">
+                      <label for="htmlDetailAttachmentsField">附件字段</label>
+                      <input id="htmlDetailAttachmentsField" type="text" spellcheck="false" autocomplete="off" value="attachments" placeholder="attachments">
+                      <p class="field-hint">详情脚本输出中附件数组的字段路径，默认 <code>attachments</code>，支持点号路径。</p>
+                    </div>
+                    <div class="field">
+                      <label for="htmlDetailAttachmentsDir">保存目录</label>
+                      <input id="htmlDetailAttachmentsDir" type="text" spellcheck="false" autocomplete="off" value="attachments" placeholder="attachments">
+                      <p class="field-hint">相对结果目录的子目录名，实际保存在其下的任务时间戳子目录中。</p>
+                    </div>
+                    <div class="field">
+                      <label for="htmlDetailAttachmentsMaxSizeMb">单文件上限（MB）</label>
+                      <input id="htmlDetailAttachmentsMaxSizeMb" type="number" min="1" max="200" step="1" value="50">
+                      <p class="field-hint">超过上限的附件记为失败并跳过，范围 1--200。</p>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
               <details class="advanced">
                 <summary>高级设置</summary>
                 <div class="advanced-grid">
@@ -295,7 +476,7 @@
               </details>
 
               <div class="action-row">
-                <p class="action-hint">先点击右上角“一键启动 CDP”并完成人工证书登录，再开始请求接口。</p>
+                <p id="actionHint" class="action-hint">先点击右上角“一键启动 CDP”并完成人工证书登录，再开始请求接口。</p>
                 <button id="startCrawl" class="button button-primary" type="submit">开始请求接口</button>
               </div>
             </form>
@@ -353,7 +534,7 @@
                 <span id="runBadge" class="badge badge-muted"><span class="badge-dot"></span><span id="runBadgeText">未执行</span></span>
               </div>
               <div id="runMeta" class="run-meta">还没有执行记录</div>
-              <pre id="logs" class="log-window" aria-live="polite">等待开始请求...</pre>
+              <pre id="logs" class="log-window" aria-live="polite">等待开始采集...</pre>
             </section>
           </aside>
         </div>
@@ -363,7 +544,7 @@
             <div>
               <span class="eyebrow">RESPONSE</span>
               <h2>响应结果</h2>
-              <p class="panel-description">展示最近一次请求的响应或错误信息，成功结果保存在本地 JSON 文件。</p>
+              <p class="panel-description">展示最近一次采集的响应或错误信息，成功结果保存在本地 JSON 文件。</p>
             </div>
             <a id="downloadLink" class="button button-secondary" href="#" hidden>下载原始结果</a>
           </div>
@@ -393,6 +574,26 @@
           <button id="configDialogClose" class="icon-button" type="button" aria-label="关闭">×</button>
         </div>
         <p id="configDialogDescription" class="config-dialog-description"></p>
+        <div id="configDialogTypeField" class="field">
+          <label>配置类型 <span class="required">*</span></label>
+          <div class="type-options" role="radiogroup" aria-label="配置类型">
+            <label class="type-option">
+              <input type="radio" name="configDialogType" value="api" checked>
+              <span class="type-option-body">
+                <strong>接口采集</strong>
+                <small>在浏览器上下文中请求 JSON 等接口，按总数自动分页。</small>
+              </span>
+            </label>
+            <label class="type-option">
+              <input type="radio" name="configDialogType" value="html">
+              <span class="type-option-body">
+                <strong>HTML 页面采集</strong>
+                <small>抓取服务端渲染 HTML，先结构化，再用 JS 脚本提取列表和详情。</small>
+              </span>
+            </label>
+          </div>
+          <p id="configDialogTypeHint" class="field-hint">配置类型创建后不可修改，需要切换时请新建或复制配置。</p>
+        </div>
         <div class="field">
           <label for="configDialogName">配置名称 <span class="required">*</span></label>
           <input id="configDialogName" type="text" maxlength="80" autocomplete="off" placeholder="例如：案件列表 + 详情">
@@ -403,6 +604,61 @@
           <button id="configDialogSubmit" class="button button-primary" type="submit">创建</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="htmlDebugDialog" class="html-debug-dialog" aria-labelledby="htmlDebugTitle">
+      <div class="html-debug-shell">
+        <div class="config-dialog-head">
+          <div>
+            <span class="eyebrow">DEBUG</span>
+            <h2 id="htmlDebugTitle">HTML 调试</h2>
+            <p class="config-dialog-description">按当前表单配置抓取实际被解析的那份 HTML（渲染抓取时是页面稳定后的 DOM），在这里查看源码并反复调试解析脚本。</p>
+          </div>
+          <button id="htmlDebugClose" class="icon-button" type="button" aria-label="关闭">×</button>
+        </div>
+
+        <div class="html-debug-toolbar">
+          <label class="html-debug-field">
+            <span>调试目标</span>
+            <select id="htmlDebugStage">
+              <option value="list">列表页</option>
+              <option value="detail">详情页</option>
+            </select>
+          </label>
+          <label id="htmlDebugUrlField" class="html-debug-field html-debug-url-field" hidden>
+            <span>详情页 URL</span>
+            <input id="htmlDebugUrl" type="text" spellcheck="false" autocomplete="off" placeholder="填写一条列表项的详情 URL，如 /detail/123">
+          </label>
+          <button id="htmlDebugCapture" class="button button-primary" type="button">抓取 HTML</button>
+          <span id="htmlDebugStatus" class="html-debug-status">尚未抓取</span>
+        </div>
+
+        <div class="html-debug-body">
+          <section class="html-debug-pane">
+            <div class="html-debug-pane-head">
+              <strong>实际解析的 HTML</strong>
+              <div class="html-debug-pane-actions">
+                <button id="htmlDebugCopy" class="button button-secondary button-small" type="button" disabled>复制 HTML</button>
+              </div>
+            </div>
+            <p id="htmlDebugMeta" class="html-debug-meta"></p>
+            <pre id="htmlDebugSource" class="html-debug-source">点击“抓取 HTML”后在这里查看实际解析的源码</pre>
+          </section>
+
+          <section class="html-debug-pane">
+            <div class="html-debug-pane-head">
+              <strong id="htmlDebugScriptTitle">列表解析脚本</strong>
+              <div class="html-debug-pane-actions">
+                <button id="htmlDebugApply" class="button button-secondary button-small" type="button" disabled>应用到配置</button>
+                <button id="htmlDebugRun" class="button button-primary button-small" type="button" disabled>运行脚本</button>
+              </div>
+            </div>
+            <textarea id="htmlDebugScript" class="html-debug-script" spellcheck="false" placeholder="(ctx) => ({ items: [...] })"></textarea>
+            <p id="htmlDebugError" class="html-debug-error" role="alert" hidden></p>
+            <pre id="htmlDebugResult" class="html-debug-result">抓取并运行脚本后在此查看提取结果</pre>
+          </section>
+        </div>
+      </div>
     </dialog>
 
     <div id="toastStack" class="toast-stack" aria-live="polite"></div>
