@@ -22,6 +22,7 @@ const {
   buildHtmlParseExpression,
   buildHtmlRenderedCaptureExpression,
   buildStructuredPage,
+  collectRenderedFrameHtml,
   defaultHtmlListExtraction,
   inferHtmlNextUrl,
   normalizeHtmlText,
@@ -1918,7 +1919,12 @@ test('HTML 结果默认只保存业务数据，开启 saveRaw 才带调试信息
     assert.equal(slimSaved.detail.succeeded, 1);
     assert.equal(slimSaved.detail.failed, 1);
     const slimOk = slimSaved.detail.items.find((item) => item.id === '1');
-    assert.deepEqual(slimOk, { index: 1, id: '1', ok: true, extracted: { title: '详情标题' } });
+    assert.equal(slimOk.index, 1);
+    assert.equal(slimOk.id, '1');
+    assert.equal(slimOk.ok, true);
+    assert.deepEqual(slimOk.extracted, { title: '详情标题' });
+    assert.equal(slimOk.structured.title, '详情标题');
+    assert.equal(slimOk.structured.text, '详情正文');
     const slimFail = slimSaved.detail.items.find((item) => item.id === '2');
     assert.equal(slimFail.ok, false);
     assert.equal(slimFail.error.code, 'HTTP_ERROR');
@@ -2143,6 +2149,411 @@ test('HTML 详情附件配置默认值、校验与下载落盘', async () => {
 
     const attachmentFiles = await fs.readdir(path.join(outputDir, path.dirname(report.file)));
     assert.deepEqual(attachmentFiles.sort(), ['raw (2).txt', 'raw.txt', '年报.pdf'].sort());
+  } finally {
+    restore();
+    await fs.rm(outputDir, { recursive: true, force: true });
+  }
+});
+
+function createFakeHtmlNode(tagName, attrs = {}) {
+  return {
+    tagName: String(tagName).toUpperCase(),
+    attrs: { ...attrs },
+    children: [],
+    parentNode: null,
+    _innerHTML: null,
+    get innerHTML() {
+      if (this._innerHTML != null) {
+        return this._innerHTML;
+      }
+      return this.children.map((child) => child.outerHTML).join('');
+    },
+    set innerHTML(value) {
+      this._innerHTML = String(value == null ? '' : value);
+    },
+    getAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(this.attrs, name) ? String(this.attrs[name]) : '';
+    },
+    setAttribute(name, value) {
+      this.attrs[name] = String(value);
+    },
+    appendChild(child) {
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    },
+    replaceWith(replacement) {
+      const parent = this.parentNode;
+      if (!parent) {
+        return;
+      }
+      const index = parent.children.indexOf(this);
+      if (index >= 0) {
+        parent.children.splice(index, 1, replacement);
+      }
+      replacement.parentNode = parent;
+    },
+    cloneNode(deep) {
+      const copy = createFakeHtmlNode(this.tagName.toLowerCase(), this.attrs);
+      copy._innerHTML = this._innerHTML;
+      if (deep) {
+        for (const child of this.children) {
+          copy.appendChild(child.cloneNode(true));
+        }
+      }
+      return copy;
+    },
+    querySelectorAll(selector) {
+      const selectors = String(selector).split(',').map((part) => part.trim()).filter(Boolean);
+      const results = [];
+      const visit = (current) => {
+        for (const child of current.children) {
+          const tag = child.tagName.toLowerCase();
+          const matched = selectors.some((raw) => {
+            const parsed = raw.match(/^([a-z0-9]+)(?:\[([a-z0-9-]+)(?:="([^"]*)")?\])?$/i);
+            if (!parsed || tag !== parsed[1].toLowerCase()) {
+              return false;
+            }
+            if (!parsed[2]) {
+              return true;
+            }
+            const value = child.getAttribute(parsed[2]);
+            if (parsed[3] !== undefined) {
+              return value === parsed[3];
+            }
+            return value !== '';
+          });
+          if (matched) {
+            results.push(child);
+          }
+          visit(child);
+        }
+      };
+      visit(this);
+      return results;
+    },
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] || null;
+    },
+    get outerHTML() {
+      const attrsText = Object.entries(this.attrs)
+        .map(([name, value]) => ` ${name}="${String(value).replace(/"/g, '&quot;')}"`)
+        .join('');
+      return `<${this.tagName.toLowerCase()}${attrsText}>${this.innerHTML}</${this.tagName.toLowerCase()}>`;
+    }
+  };
+}
+
+function createFakeDocument(url, rootElement) {
+  return {
+    URL: url,
+    documentElement: rootElement,
+    querySelectorAll(selector) {
+      return rootElement.querySelectorAll(selector);
+    },
+    querySelector(selector) {
+      return rootElement.querySelector(selector);
+    },
+    createElement(tagName) {
+      return createFakeHtmlNode(tagName);
+    }
+  };
+}
+
+test('渲染模式 iframe 内联：同源递归、外部帧匹配与未内联标记', () => {
+  const grandRoot = createFakeHtmlNode('html');
+  const grandBody = createFakeHtmlNode('body');
+  const grandText = createFakeHtmlNode('p');
+  grandText._innerHTML = '孙级内容';
+  grandBody.appendChild(grandText);
+  grandRoot.appendChild(grandBody);
+  const grandDoc = createFakeDocument('https://example.test/inner/nested.html', grandRoot);
+
+  const childRoot = createFakeHtmlNode('html');
+  const childBody = createFakeHtmlNode('body');
+  const childText = createFakeHtmlNode('h1');
+  childText._innerHTML = '同源内层';
+  childBody.appendChild(childText);
+  const nestedFrame = createFakeHtmlNode('iframe', { src: 'nested.html' });
+  nestedFrame.contentDocument = grandDoc;
+  childBody.appendChild(nestedFrame);
+  childRoot.appendChild(childBody);
+  const childDoc = createFakeDocument('https://example.test/inner/1', childRoot);
+
+  const topRoot = createFakeHtmlNode('html');
+  const topBody = createFakeHtmlNode('body');
+  topRoot.appendChild(topBody);
+  const sameFrame = createFakeHtmlNode('iframe', { src: '/inner/1' });
+  sameFrame.contentDocument = childDoc;
+  topBody.appendChild(sameFrame);
+  const externalFrame = createFakeHtmlNode('iframe', { src: 'https://other.test/frame' });
+  Object.defineProperty(externalFrame, 'contentDocument', {
+    get() {
+      throw new Error('Blocked a frame with origin');
+    }
+  });
+  topBody.appendChild(externalFrame);
+  const blockedFrame = createFakeHtmlNode('iframe', { src: 'https://blocked.test/none' });
+  blockedFrame.contentDocument = null;
+  topBody.appendChild(blockedFrame);
+
+  const topDoc = createFakeDocument('https://example.test/detail', topRoot);
+  const externalFrames = [{
+    url: 'https://other.test/frame',
+    html: '<html><body><h2>外部内容</h2></body></html>'
+  }];
+  const originalDOMParser = global.DOMParser;
+  global.DOMParser = class {
+    parseFromString(html) {
+      const bodyMatch = String(html).match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+      const root = createFakeHtmlNode('html');
+      const body = createFakeHtmlNode('body');
+      body._innerHTML = bodyMatch ? bodyMatch[1] : String(html);
+      root.appendChild(body);
+      const doc = createFakeDocument('', root);
+      doc.body = body;
+      return doc;
+    }
+  };
+  try {
+    const result = collectRenderedFrameHtml(topDoc, externalFrames);
+    assert.match(result.html, /data-iframe-src="https:\/\/example\.test\/inner\/1"/);
+    assert.match(result.html, /data-iframe-inlined="true"/);
+    assert.match(result.html, /同源内层/);
+    assert.match(result.html, /孙级内容/);
+    assert.match(result.html, /外部内容/);
+    assert.match(result.html, /blocked\.test/);
+
+    const same = result.frames.find((frame) => frame.url === 'https://example.test/inner/1');
+    assert.equal(same.inlined, true);
+    assert.equal(same.depth, 0);
+    const nested = result.frames.find((frame) => frame.url === 'https://example.test/inner/nested.html');
+    assert.equal(nested.inlined, true);
+    assert.equal(nested.depth, 1);
+    const external = result.frames.find((frame) => frame.url === 'https://other.test/frame');
+    assert.equal(external.inlined, true);
+    const blocked = result.frames.find((frame) => frame.url === 'https://blocked.test/none');
+    assert.equal(blocked.inlined, false);
+    assert.equal(blocked.reason, 'cross-origin-or-not-ready');
+  } finally {
+    if (originalDOMParser === undefined) {
+      delete global.DOMParser;
+    } else {
+      global.DOMParser = originalDOMParser;
+    }
+  }
+});
+
+test('渲染模式解析脚本访问 ctx 缺失字段时返回告警', async () => {
+  const html = '<html><body>渲染页面</body></html>';
+  const capture = await vm.runInNewContext(
+    buildHtmlRenderedCaptureExpression({
+      script: '(ctx) => ({ title: ctx.title, missing: ctx.content, again: ctx.content })',
+      stage: 'detail',
+      index: 1
+    }),
+    {
+      URL,
+      location: { href: 'https://example.test/detail/1' },
+      document: { documentElement: { outerHTML: html } },
+      performance: { getEntriesByType: () => [{ responseStatus: 200 }] },
+      DOMParser: class {
+        parseFromString() {
+          return minimalHtmlDocument({ title: '渲染详情' });
+        }
+      }
+    }
+  );
+  assert.equal(capture.scriptError, null);
+  assert.deepEqual(JSON.parse(JSON.stringify(capture.extracted)), { title: '渲染详情' });
+  assert.deepEqual(JSON.parse(JSON.stringify(capture.scriptWarnings)), ['content']);
+  assert.deepEqual(JSON.parse(JSON.stringify(capture.frames)), []);
+});
+
+test('跨域 iframe 通过 CDP target 会话与帧上下文读取', async () => {
+  const calls = [];
+  const client = {
+    Target: {
+      async getTargets() {
+        return {
+          targetInfos: [
+            { type: 'iframe', url: 'https://other.test/oopif', targetId: 't1' },
+            { type: 'page', url: 'https://example.test/detail', targetId: 'p1' }
+          ]
+        };
+      },
+      async attachToTarget(params) {
+        calls.push(['attach', params.targetId]);
+        return { sessionId: 'session-1' };
+      },
+      async detachFromTarget(params) {
+        calls.push(['detach', params.sessionId]);
+      }
+    },
+    Page: {
+      async getFrameTree() {
+        return {
+          frameTree: {
+            frame: { id: 'main', url: 'https://example.test/detail' },
+            childFrames: [
+              { frame: { id: 'f1', url: 'https://cross.test/inframe' } },
+              { frame: { id: 'f2', url: 'https://other.test/oopif' } }
+            ]
+          }
+        };
+      },
+      async createIsolatedWorld(params) {
+        calls.push(['world', params.frameId]);
+        return { executionContextId: 9 };
+      }
+    },
+    Runtime: {
+      async evaluate(params) {
+        calls.push(['frame-eval', params.contextId]);
+        return {
+          result: {
+            value: { url: 'https://cross.test/inframe', html: '<html><body>frame 内容</body></html>' }
+          }
+        };
+      }
+    },
+    async send(method, params, sessionId) {
+      calls.push(['send', method, sessionId]);
+      return {
+        result: {
+          value: { url: 'https://other.test/oopif', html: '<html><body>oopif 内容</body></html>' }
+        }
+      };
+    }
+  };
+
+  const results = await cdp.getExternalFrameContents(client);
+  assert.equal(results.length, 2);
+  assert.equal(
+    results.find((item) => item.url === 'https://other.test/oopif').html,
+    '<html><body>oopif 内容</body></html>'
+  );
+  assert.equal(
+    results.find((item) => item.url === 'https://cross.test/inframe').html,
+    '<html><body>frame 内容</body></html>'
+  );
+  assert.ok(calls.some((call) => call[0] === 'attach' && call[1] === 't1'));
+  assert.ok(calls.some((call) => call[0] === 'detach' && call[1] === 'session-1'));
+  assert.ok(calls.some((call) => call[0] === 'world' && call[1] === 'f1'));
+  assert.ok(calls.some((call) => call[0] === 'send' && call[1] === 'Runtime.evaluate' && call[2] === 'session-1'));
+  assert.deepEqual(await cdp.getExternalFrameContents({}), []);
+});
+
+test('页面稳定探针把同源 iframe DOM 变化与选择器计入判定', async () => {
+  let innerHtml = '<p>加载中</p>';
+  let innerReady = false;
+  let lastSignature = '';
+  const runProbe = (expression) => {
+    const frameDoc = {
+      readyState: 'complete',
+      documentElement: { outerHTML: innerHtml },
+      querySelector: (selector) => (selector === '.inner-ready' && innerReady ? {} : null),
+      querySelectorAll: () => []
+    };
+    const doc = {
+      readyState: 'complete',
+      documentElement: { outerHTML: '<html><body>外层</body></html>' },
+      querySelector: () => null,
+      querySelectorAll: (selector) => (selector === 'iframe' ? [{ contentDocument: frameDoc }] : [])
+    };
+    const value = vm.runInNewContext(expression, { document: doc });
+    lastSignature = value.signature;
+    return value;
+  };
+  let calls = 0;
+  const probe = await cdp.waitForStablePage({}, {
+    selector: '.inner-ready',
+    stableMs: 0,
+    timeoutMs: 1000,
+    pollMs: 1,
+    sleep: async () => {},
+    evaluate: async (client, expression) => {
+      calls += 1;
+      if (calls >= 2) {
+        innerReady = true;
+        innerHtml = '<p>已完成</p>';
+      }
+      return runProbe(expression);
+    }
+  });
+  assert.equal(probe.settled, true);
+  assert.equal(probe.selectorFound, true);
+  assert.ok(calls >= 3);
+  assert.equal(lastSignature.split('~').length, 2);
+});
+
+test('详情页 iframe 未内联与 ctx 缺失字段会写入结果并输出日志', async () => {
+  const tmpRoot = path.resolve(__dirname, '..', '.tmp');
+  await fs.mkdir(tmpRoot, { recursive: true });
+  const outputDir = await fs.mkdtemp(path.join(tmpRoot, 'html-frame-report-test-'));
+  const logs = [];
+  const restore = installCrawlMocks(async (client, expression) => {
+    const payload = parseHtmlPayload(expression);
+    const request = payload.request;
+    const url = resolveMockUrl(request.apiUrl);
+    if (payload.stage === 'detail') {
+      const capture = makeHtmlCapture({
+        request,
+        url,
+        html: '<html><body><h1>详情</h1></body></html>',
+        extracted: { title: '详情' }
+      });
+      capture.frames = [{
+        src: 'https://other.test/x',
+        url: 'https://other.test/x',
+        inlined: false,
+        reason: 'cross-origin'
+      }];
+      capture.scriptWarnings = ['content'];
+      return capture;
+    }
+    return makeHtmlCapture({
+      request,
+      url,
+      html: '<html><body>列表</body></html>',
+      extracted: { items: [{ id: '1', detailUrl: '/detail/1' }] }
+    });
+  });
+
+  try {
+    const result = await runCrawl({
+      type: 'html',
+      pageUrl: 'https://example.test/home',
+      apiUrl: '/list',
+      method: 'GET',
+      headers: [{ key: 'Accept', value: 'text/html' }],
+      outputDir,
+      timeoutMs: 5000,
+      waitAfterLoadMs: 0,
+      html: {
+        intervalMs: 0,
+        listScript: '(ctx) => ({ items: [] })',
+        pagination: { enabled: false },
+        detail: {
+          enabled: true,
+          urlField: 'detailUrl',
+          idField: 'id',
+          script: '(ctx) => ({ title: ctx.title })',
+          concurrency: 1
+        }
+      }
+    }, { log: (message) => logs.push(message) });
+
+    const saved = JSON.parse(await fs.readFile(result.outputFile, 'utf8'));
+    const item = saved.detail.items[0];
+    assert.equal(item.ok, true);
+    assert.ok(item.structured);
+    assert.equal(item.structured.title, '测试页面');
+    assert.equal(item.frames.length, 1);
+    assert.equal(item.frames[0].inlined, false);
+    assert.deepEqual(item.warnings, ['content']);
+    assert.ok(logs.some((line) => line.includes('iframe 未内联') && line.includes('https://other.test/x')));
+    assert.ok(logs.some((line) => line.includes('ctx 中不存在的字段') && line.includes('content')));
   } finally {
     restore();
     await fs.rm(outputDir, { recursive: true, force: true });

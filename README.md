@@ -134,7 +134,7 @@ HTML 页面采集有两种取数方式。默认的静态模式在页面上下文
 - **列表解析脚本**：必须是合法函数表达式，支持 `async`。返回 `{ items, nextUrl?, hasNext?, totalPages? }`，也可以直接返回数组；每条列表项可用 `detailUrl`（或自定义详情 URL 字段）指向详情页。
 - **默认提取**：列表脚本留空时，会尝试从重复 DOM 分组提取条目和链接，并自动识别下一页；复杂页面建议写人工脚本，字段更稳定。
 - **结果文件保留调试信息（`saveRaw`）**：默认关闭，结果文件只保存业务数据（列表项 `items`、分页统计、详情提取结果）；开启后额外保存浏览器信息、会话页快照、请求摘要、响应详情（`headers`、`extracted`、`structured`、`html`）与每页完整记录，便于排查。字段统一为 `extracted`（脚本输出）与 `structured`（结构化对象），不再使用 `data` 字段。
-- **详情解析脚本**：入参与列表脚本相同，额外提供 `ctx.item`（当前列表项）和 `ctx.index`；返回值需可序列化为 JSON，留空时保存整页结构化对象。
+- **详情解析脚本**：入参与列表脚本相同，额外提供 `ctx.item`（当前列表项）和 `ctx.index`；返回值需可序列化为 JSON，留空时保存整页结构化对象。脚本访问了 `ctx` 中不存在的字段（如 `ctx.content`）时不会中断任务，会在日志和结果条目的 `warnings` 中给出字段名提示。
 
 #### HTML 渲染抓取（JS 动态渲染页面）
 
@@ -146,6 +146,7 @@ HTML 页面采集有两种取数方式。默认的静态模式在页面上下文
 - **稳定检测间隔（`pollMs`）**：范围 `50--5000`，默认 `200` 毫秒；轮询 DOM 指纹的间隔。
 - **等待选择器（`selector`）**：可选；列表页专用，填写后需等该元素出现且 DOM 稳定才抓取，例如 `.list-table tbody tr`，适合列表渲染明显晚于页面加载的场景；详情页不会复用该选择器。
 - **详情等待选择器（`detailSelector`）**：可选；开启详情采集时对详情页生效，例如 `.detail-content`；留空则详情页只按 DOM 稳定判断。
+- **iframe 内联**：抓取前会把页面中的 iframe（含嵌套）内容内联进顶层 DOM，包在 `<div data-iframe-src="..." data-iframe-inlined="true">` 中，结构化对象与解析脚本的 `ctx.select` / `ctx.doc` 都能直接命中，iframe 内相对链接会按 iframe 地址补全为绝对地址。渲染模式下同源 iframe 直接读取 `contentDocument`，跨域 iframe 通过 CDP 帧上下文与 OOPIF target 读取；静态模式在页面上下文 `fetch` iframe 地址（跨域且无 CORS 允许时会失败）。等稳定指纹与选择器检查同样覆盖同源 iframe。读取失败的 iframe 不中断任务，会在结果的 `frames` 数组记录 `{ src, url, inlined: false, reason }` 并输出日志。
 - **分页限制**：渲染模式通过 URL 导航翻页，要求每一页有独立 URL（自动模式的下一页链接，或页码模板中的 `{{page}}` / 页码参数）；仅靠点击按钮且 URL 不变的翻页无法用渲染模式处理。页码模板分页时页码必须体现在页面 URL 或参数中，配置校验会拦截只写在请求体或 Header 里的页码模板。
 - **详情页**：开启详情采集后，详情页同样走渲染抓取（打开详情 URL → 等稳定 → 抓整页 HTML → 执行详情脚本），等待选择器使用 `detailSelector`。渲染模式下详情页复用同一个采集标签页导航，所以详情并发数会按 1 串行执行（保留同源标签页的登录态，也避免多个页面导航互相打断），配置的并发数大于 1 时以 1 为准并在日志提示。
 
@@ -300,7 +301,7 @@ HTML 自动分页支持两种方式：
 - 启用自动分页时额外包含 `pagination`：`total`、`totalPages`、`pageSize`、`startPage`、`endPage`、`requestedPages`、`pages`（每页状态、地址、耗时、条数与请求 / 响应）以及合并后的 `items`
 - 启用详情采集时额外包含 `detail`：`total`、`succeeded`、`failed`、`skipped` 统计和 `items` 数组；每个条目包含 `index`、`id`、`ok`、`status`、`durationMs`、`request`、`response`（完整详情数据）或 `error`
 - HTML 采集结果默认只保存业务数据：`id`、`startedAt`、`finishedAt`、`durationMs`、`configType`、列表脚本输出 `items`，以及开启时的 `pagination` 统计（`enabled`、`mode`、`maxPages`、`totalPages`、`requestedPages`、`stopReason`、`itemCount`）与 `detail` 业务数据（`total`、`succeeded`、`failed`、`skipped`、`items`）
-- `detail.items` 每条默认只保留 `{ index, id, ok, extracted }`（`extracted` 为详情脚本输出，脚本留空时为整页结构化对象），失败项为 `{ index, id, ok: false, error }`；开启附件下载后成功项额外带 `attachments` 数组（`name`、`url`、`file`、`sizeBytes`、`ok` 或 `error`）；不包含 `response`、`request`、`url`、`headers`、`html`、`structured`
+- `detail.items` 每条默认保留 `{ index, id, ok, extracted, structured }`（`extracted` 为详情脚本输出，脚本留空时为整页结构化对象；`structured` 为整页结构化对象，即使脚本只返回 `attachments` 也会保留页面正文），失败项为 `{ index, id, ok: false, error }`；页面含 iframe 时带 `frames` 数组（`src`、`url`、`inlined`、`reason`），脚本访问不存在的 `ctx` 字段时带 `warnings` 数组，开启附件下载后成功项额外带 `attachments` 数组（`name`、`url`、`file`、`sizeBytes`、`ok` 或 `error`）；不包含 `response`、`request`、`url`、`headers`、`html`
 - 默认结果不再包含 `response`/`request`/`page`/`browser`，也不会出现 `response.extracted.items` 与 `items` 重复的列表数据
 - 开启 `html.saveRaw` 后额外写入调试信息：`browser`、`page`（会话页快照）、`request`（第一页请求摘要）、`response`（第一页响应，含 `extracted`、`structured`、`html`；开启分页时为第一页元信息，避免与 `pagination.pages[0]` 重复）、`pagination.pages`（每页完整记录，含 `request`、`response`、`render`）、`detail` 的配置回显与每条详情的 `url`、`status`、`durationMs`、`request`、`response`
 
