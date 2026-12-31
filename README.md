@@ -159,7 +159,7 @@ HTML 页面采集有两种取数方式。默认的静态模式在页面上下文
 - **稳定检测间隔（`pollMs`）**：范围 `50--5000`，默认 `200` 毫秒；轮询 DOM 指纹的间隔。
 - **等待选择器（`selector`）**：可选；列表页专用，填写后需等该元素出现且 DOM 稳定才抓取，例如 `.list-table tbody tr`，适合列表渲染明显晚于页面加载的场景；详情页不会复用该选择器。
 - **详情等待选择器（`detailSelector`）**：可选；开启详情采集时对详情页生效，例如 `.detail-content`；留空则详情页只按 DOM 稳定判断。
-- **iframe 内联**：抓取前会把页面中的 iframe（含嵌套）内容内联进顶层 DOM，包在 `<div data-iframe-src="..." data-iframe-inlined="true">` 中，结构化对象与解析脚本的 `ctx.select` / `ctx.doc` 都能直接命中，iframe 内相对链接会按 iframe 地址补全为绝对地址。渲染模式下同源 iframe 直接读取 `contentDocument`，跨域 iframe 通过 CDP 帧上下文与 OOPIF target 读取；静态模式在页面上下文 `fetch` iframe 地址（跨域且无 CORS 允许时会失败）。等稳定指纹与选择器检查同样覆盖同源 iframe。读取失败的 iframe 不中断任务，会在结果的 `frames` 数组记录 `{ src, url, inlined: false, reason }` 并输出日志。
+- **iframe 内联**：抓取前会把页面中的 iframe（含多级嵌套）内容内联进顶层 DOM，包在 `<div data-iframe-src="..." data-iframe-inlined="true">` 中，结构化对象与解析脚本的 `ctx.select` / `ctx.doc` 都能直接命中，iframe 内相对链接会按 iframe 地址补全为绝对地址。渲染模式下同源 iframe 直接读取 `contentDocument`（并递归其内部可访问的子 iframe），跨域 iframe 通过 CDP 帧上下文与 OOPIF target 读取，跨域帧内部继续嵌套的 iframe 也会递归内联；静态模式在页面上下文 `fetch` iframe 地址（同源嵌套可正常内联，跨域且无 CORS 允许时会失败，此类页面请开启渲染抓取）。等稳定指纹与选择器检查同样覆盖同源与跨域嵌套 iframe。读取失败的 iframe 不中断任务，会在结果的 `frames` 数组记录 `{ src, url, inlined: false, reason }` 并输出日志。
 - **字符集解码**：静态 HTML 抓取、静态 iframe 内联与接口请求会先读取 `arrayBuffer`，按响应头 `charset` 或 HTML `<meta charset>` / XML 声明检测字符集（支持 GBK / GB2312 / GB18030 / UTF-8 等）后再用 `TextDecoder` 解码，避免内网 GBK 页面乱码；渲染模式由浏览器原生解码。
 - **分页限制**：渲染模式通过 URL 导航翻页，要求每一页有独立 URL（自动模式的下一页链接，或页码模板中的 `{{page}}` / 页码参数）；仅靠点击按钮且 URL 不变的翻页无法用渲染模式处理。页码模板分页时页码必须体现在页面 URL 或参数中，配置校验会拦截只写在请求体或 Header 里的页码模板。
 - **详情页**：开启详情采集后，详情页同样走渲染抓取（打开详情 URL → 等稳定 → 抓整页 HTML → 执行详情脚本），等待选择器使用 `detailSelector`。渲染模式下详情页复用同一个采集标签页导航，所以详情并发数会按 1 串行执行（保留同源标签页的登录态，也避免多个页面导航互相打断），配置的并发数大于 1 时以 1 为准并在日志提示。

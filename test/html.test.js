@@ -2765,3 +2765,65 @@ test('附件返回登录页时中止整批任务并提示重新登录', async ()
     await fs.rm(outputDir, { recursive: true, force: true });
   }
 });
+
+test('跨域 iframe 内部再嵌套跨域 iframe 时递归内联', () => {
+  const topRoot = createFakeHtmlNode('html');
+  const topBody = createFakeHtmlNode('body');
+  topRoot.appendChild(topBody);
+  const outerFrame = createFakeHtmlNode('iframe', { src: 'https://outer.test/a' });
+  Object.defineProperty(outerFrame, 'contentDocument', {
+    get() {
+      throw new Error('Blocked a frame');
+    }
+  });
+  topBody.appendChild(outerFrame);
+  const topDoc = createFakeDocument('https://page.test/detail', topRoot);
+  const externalFrames = [
+    { url: 'https://outer.test/a', html: '<html><body><iframe src="https://inner.test/b"></iframe></body></html>' },
+    { url: 'https://inner.test/b', html: '<html><body><p>嵌套外部内容</p></body></html>' }
+  ];
+  const originalDOMParser = global.DOMParser;
+  global.DOMParser = class {
+    parseFromString(html) {
+      const text = String(html);
+      const bodyMatch = text.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+      const inner = bodyMatch ? bodyMatch[1] : text;
+      const root = createFakeHtmlNode('html');
+      const body = createFakeHtmlNode('body');
+      const iframeRegex = /<iframe\b[^>]*src=["']([^"']+)["'][^>]*>\s*<\/iframe>/gi;
+      let lastIndex = 0;
+      let match;
+      while ((match = iframeRegex.exec(inner)) !== null) {
+        if (match.index > lastIndex) {
+          const textNode = createFakeHtmlNode('span');
+          textNode._innerHTML = inner.slice(lastIndex, match.index);
+          body.appendChild(textNode);
+        }
+        body.appendChild(createFakeHtmlNode('iframe', { src: match[1] }));
+        lastIndex = iframeRegex.lastIndex;
+      }
+      if (lastIndex < inner.length) {
+        const textNode = createFakeHtmlNode('span');
+        textNode._innerHTML = inner.slice(lastIndex);
+        body.appendChild(textNode);
+      }
+      root.appendChild(body);
+      const doc = createFakeDocument('', root);
+      doc.body = body;
+      return doc;
+    }
+  };
+  try {
+    const result = collectRenderedFrameHtml(topDoc, externalFrames);
+    assert.match(result.html, /嵌套外部内容/);
+    assert.match(result.html, /data-iframe-src="https:\/\/inner\.test\/b"/);
+    const inner = result.frames.find((frame) => frame.url === 'https://inner.test/b');
+    assert.equal(inner.inlined, true);
+  } finally {
+    if (originalDOMParser === undefined) {
+      delete global.DOMParser;
+    } else {
+      global.DOMParser = originalDOMParser;
+    }
+  }
+});
