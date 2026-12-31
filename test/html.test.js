@@ -2640,7 +2640,7 @@ test('不同详情的同名附件不会互相覆盖', async () => {
         request,
         url,
         html: '<html><body>详情</body></html>',
-        extracted: { title: '详情', attachments: [{ name: '年报', url: '/files/report.pdf' }] }
+        extracted: { title: '详情', attachments: [{ name: '超长附件名称'.repeat(24), url: '/files/report.pdf' }] }
       });
     }
     return makeHtmlCapture({
@@ -2686,8 +2686,8 @@ test('不同详情的同名附件不会互相覆盖', async () => {
     const fileA = items[0].attachments[0].file;
     const fileB = items[1].attachments[0].file;
     assert.notEqual(fileA, fileB);
-    assert.match(fileA, /年报\.pdf$/);
-    assert.match(fileB, /年报 \(2\)\.pdf$/);
+    assert.ok(path.basename(fileA).length <= 120 && fileA.endsWith('.pdf'), fileA);
+    assert.ok(path.basename(fileB).length <= 120 && fileB.endsWith('.pdf'), fileB);
     assert.equal(await fs.readFile(path.join(outputDir, fileA), 'utf8'), 'BODY:https://example.test/files/report.pdf');
     assert.equal(await fs.readFile(path.join(outputDir, fileB), 'utf8'), 'BODY:https://example.test/files/report.pdf');
   } finally {

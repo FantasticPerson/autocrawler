@@ -1040,6 +1040,7 @@ a {
   display: grid;
   gap: 8px;
   width: min(360px, calc(100vw - 40px));
+  pointer-events: none;
 }
 
 .toast {
