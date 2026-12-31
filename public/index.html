@@ -9,13 +9,13 @@
   <body>
     <div class="app-shell">
       <header class="topbar">
-        <div class="brand">
+        <a class="brand" id="brandHome" href="#/tasks" title="返回任务列表">
           <div class="brand-mark" aria-hidden="true">A</div>
           <div>
             <h1>Autoplay</h1>
             <p>公安浏览器接口与 HTML 页面采集控制台</p>
           </div>
-        </div>
+        </a>
         <div class="topbar-actions">
           <div id="cdpBadge" class="badge badge-muted" aria-live="polite">
             <span class="badge-dot"></span>
@@ -28,31 +28,58 @@
       </header>
 
       <main>
+        <section id="taskListView" class="view">
+          <section class="panel task-list-panel">
+            <div class="panel-header">
+              <div>
+                <span class="eyebrow">TASKS</span>
+                <h2>采集任务</h2>
+                <p class="panel-description">这里是全部采集任务。点击“爬取”可直接启动任务，执行中可点击“停止”中止；点击任务卡片进入详情修改配置并查看历史执行与结果。</p>
+              </div>
+              <div class="task-list-actions">
+                <button id="refreshTasks" class="button button-ghost" type="button">刷新列表</button>
+                <button id="newTaskFromList" class="button button-primary" type="button">+ 新建任务</button>
+              </div>
+            </div>
+            <div id="taskSummary" class="task-summary"></div>
+            <div id="taskGroupFilter" class="task-group-filter" aria-label="任务分组筛选"></div>
+            <div id="taskList" class="task-list" aria-live="polite"></div>
+            <p id="taskListEmpty" class="empty-hint" hidden>还没有采集任务，点击“新建任务”创建一个。</p>
+          </section>
+        </section>
+
+        <section id="taskDetailView" class="view" hidden>
+          <div class="detail-topbar">
+            <button id="backToTasks" class="button button-ghost" type="button">← 返回任务列表</button>
+            <div class="detail-heading">
+              <span class="eyebrow">TASK DETAIL</span>
+              <h2 id="detailTaskName">任务详情</h2>
+              <p id="detailTaskMeta" class="detail-task-meta">加载任务中...</p>
+            </div>
+            <span id="detailTaskTypeBadge" class="badge badge-info">接口采集</span>
+          </div>
+
         <div class="workspace">
           <section class="panel config-panel">
             <div class="panel-header">
               <div>
                 <span class="eyebrow">CRAWLER</span>
-                <h2 id="configPanelTitle">接口采集配置</h2>
+                <h2 id="configPanelTitle">任务配置</h2>
                 <p id="configPanelDescription" class="panel-description">先进入已登录的会话页面，再在页面上下文中请求接口。开启自动分页后，会按响应总数自动请求全部页码；开启详情采集后，会按列表中的 ID 逐条请求详情接口。Cookie 会由浏览器自动携带。</p>
               </div>
               <button id="saveConfig" class="button button-secondary" type="button">保存配置</button>
             </div>
 
-            <div class="config-manager" aria-label="采集配置管理">
-              <div class="config-manager-field">
-                <div class="config-manager-label-row">
-                  <label for="configSelect">当前采集配置</label>
-                  <span id="configTypeBadge" class="badge badge-info config-type-badge">接口采集</span>
-                  <span id="configDirtyBadge" class="badge badge-info config-dirty-badge" hidden>有未保存修改</span>
-                </div>
-                <select id="configSelect" class="config-select" aria-describedby="configMeta"></select>
+            <div class="config-manager" aria-label="采集任务管理">
+              <div class="task-group-field">
+                <label for="taskGroup">任务分组</label>
+                <input id="taskGroup" type="text" maxlength="40" spellcheck="false" autocomplete="off" list="taskGroupOptions" placeholder="例如：公告 / 案件；留空为未分组">
+                <datalist id="taskGroupOptions"></datalist>
               </div>
               <div class="config-manager-actions">
-                <button id="newConfig" class="button button-secondary button-small" type="button">新建</button>
-                <button id="duplicateConfig" class="button button-secondary button-small" type="button">复制当前</button>
                 <button id="renameConfig" class="button button-secondary button-small" type="button">重命名</button>
-                <button id="deleteConfig" class="button button-danger button-small" type="button">删除</button>
+                <button id="deleteConfig" class="button button-danger button-small" type="button">删除任务</button>
+                <span id="configDirtyBadge" class="badge badge-info config-dirty-badge" hidden>有未保存修改</span>
               </div>
               <p id="configMeta" class="config-meta">加载配置中...</p>
             </div>
@@ -453,6 +480,16 @@
                     <input id="timeoutMs" type="number" min="1000" max="180000" step="1000" value="30000">
                   </div>
                   <div class="field">
+                    <label for="retryCount">失败重试次数</label>
+                    <input id="retryCount" type="number" min="0" max="5" step="1" value="2">
+                    <p class="field-hint">详情页与附件下载失败后的重试次数，范围 0--5。</p>
+                  </div>
+                  <div class="field">
+                    <label for="retryDelayMs">重试间隔（毫秒）</label>
+                    <input id="retryDelayMs" type="number" min="0" max="10000" step="100" value="800">
+                    <p class="field-hint">每次重试前的等待时间，范围 0--10000。</p>
+                  </div>
+                  <div class="field">
                     <label for="waitAfterLoadMs">页面加载后等待（毫秒）</label>
                     <input id="waitAfterLoadMs" type="number" min="0" max="30000" step="100" value="800">
                   </div>
@@ -475,9 +512,52 @@
                 </div>
               </details>
 
+              <section id="ftpSection" class="detail-section ftp-section" aria-labelledby="ftpTitle">
+                <div class="detail-head">
+                  <div>
+                    <h3 id="ftpTitle">结果上传 FTP</h3>
+                    <p class="field-hint">开启后每次采集成功会自动把结果上传到 FTP：带附件时上传 ZIP 结果包，否则上传 JSON 结果文件。密码仅保存在本地配置，不会写入日志、结果文件或提交记录。</p>
+                  </div>
+                  <label class="switch">
+                    <input id="ftpEnabled" type="checkbox">
+                    <span class="switch-track" aria-hidden="true"></span>
+                    <span class="switch-label">启用 FTP 上传</span>
+                  </label>
+                </div>
+
+                <div id="ftpFields" class="detail-grid" hidden>
+                  <div class="field">
+                    <label for="ftpUrl">FTP 地址</label>
+                    <input id="ftpUrl" type="text" spellcheck="false" autocomplete="off" placeholder="ftp://192.168.1.10:21">
+                    <p class="field-hint">支持 ftp:// 或 ftps://，未写端口时默认 21。</p>
+                  </div>
+                  <div class="field">
+                    <label for="ftpRemoteDir">远程目录</label>
+                    <input id="ftpRemoteDir" type="text" spellcheck="false" autocomplete="off" placeholder="/autoplay">
+                    <p class="field-hint">目录不存在会自动创建；留空上传到登录后的根目录。</p>
+                  </div>
+                  <div class="field">
+                    <label for="ftpUser">用户名</label>
+                    <input id="ftpUser" type="text" spellcheck="false" autocomplete="off">
+                  </div>
+                  <div class="field">
+                    <label for="ftpPassword">密码</label>
+                    <input id="ftpPassword" type="password" autocomplete="new-password">
+                    <p class="field-hint">仅保存在本地配置文件，界面和日志不会回显。</p>
+                  </div>
+                  <div class="field field-wide ftp-test-row">
+                    <button id="testFtp" class="button button-secondary button-small" type="button">测试 FTP 连接</button>
+                    <span id="ftpTestResult" class="ftp-test-result" aria-live="polite"></span>
+                  </div>
+                </div>
+              </section>
+
               <div class="action-row">
                 <p id="actionHint" class="action-hint">先点击右上角“一键启动 CDP”并完成人工证书登录，再开始请求接口。</p>
-                <button id="startCrawl" class="button button-primary" type="submit">开始请求接口</button>
+                <div class="action-buttons">
+                  <button id="stopCrawl" class="button button-danger" type="button" hidden>停止爬取</button>
+                  <button id="startCrawl" class="button button-primary" type="submit">开始爬取</button>
+                </div>
               </div>
             </form>
           </section>
@@ -534,6 +614,7 @@
                 <span id="runBadge" class="badge badge-muted"><span class="badge-dot"></span><span id="runBadgeText">未执行</span></span>
               </div>
               <div id="runMeta" class="run-meta">还没有执行记录</div>
+              <div id="runHistory" class="run-history" hidden></div>
               <pre id="logs" class="log-window" aria-live="polite">等待开始采集...</pre>
             </section>
           </aside>
@@ -546,7 +627,10 @@
               <h2>响应结果</h2>
               <p class="panel-description">展示最近一次采集的响应或错误信息，成功结果保存在本地 JSON 文件。</p>
             </div>
-            <a id="downloadLink" class="button button-secondary" href="#" hidden>下载原始结果</a>
+            <div class="result-actions">
+              <button id="uploadFtp" class="button button-secondary" type="button" hidden>上传到 FTP</button>
+              <a id="downloadLink" class="button button-secondary" href="#" hidden>下载原始结果</a>
+            </div>
           </div>
 
           <div id="authAlert" class="alert alert-warning" hidden>
@@ -561,6 +645,7 @@
           </details>
           <pre id="resultPreview" class="code-block empty">还没有可展示的响应数据</pre>
         </section>
+        </section>
       </main>
     </div>
 
@@ -569,14 +654,14 @@
         <div class="config-dialog-head">
           <div>
             <span class="eyebrow">CONFIG</span>
-            <h2 id="configDialogTitle">新建采集配置</h2>
+            <h2 id="configDialogTitle">新建采集任务</h2>
           </div>
           <button id="configDialogClose" class="icon-button" type="button" aria-label="关闭">×</button>
         </div>
         <p id="configDialogDescription" class="config-dialog-description"></p>
         <div id="configDialogTypeField" class="field">
-          <label>配置类型 <span class="required">*</span></label>
-          <div class="type-options" role="radiogroup" aria-label="配置类型">
+          <label>任务类型 <span class="required">*</span></label>
+          <div class="type-options" role="radiogroup" aria-label="任务类型">
             <label class="type-option">
               <input type="radio" name="configDialogType" value="api" checked>
               <span class="type-option-body">

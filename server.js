@@ -16,6 +16,7 @@ const {
   activateConfig,
   createConfig,
   deleteConfig,
+  getConfigById,
   getConfigState,
   loadConfig,
   resolveOutputDir,
@@ -24,13 +25,15 @@ const {
   updateConfig
 } = require('./lib/config');
 const { debugHtmlCapture, debugHtmlParse, runCrawl } = require('./lib/crawler');
+const { testFtpConnection, uploadCrawlResult } = require('./lib/ftp');
 
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-const MAX_RUNS = 30;
+const MAX_RUNS = 100;
 const MAX_DEBUG_CAPTURES = 10;
+const RUNS_PATH = process.env.RUNS_PATH || path.join(path.dirname(CONFIG_PATH), 'runs.json');
 const BROWSER_START_TIMEOUT_MS = 15000;
 const BROWSER_START_POLL_MS = 300;
 const BROWSER_STOP_TIMEOUT_MS = 6000;
@@ -38,6 +41,10 @@ const BROWSER_STOP_POLL_MS = 200;
 
 const runs = new Map();
 const runOrder = [];
+const runQueue = [];
+const recentSubmissions = new Map();
+let runningRunId = null;
+let persistTimer = null;
 const debugCaptures = new Map();
 let browserStartTask = null;
 let browserStopTask = null;
@@ -76,7 +83,11 @@ function serializeRun(run) {
 
   return {
     id: run.id,
+    configId: run.configId || '',
+    configName: run.configName || '',
+    configType: run.configType || '',
     status: run.status,
+    stopRequested: Boolean(run.stopRequested),
     createdAt: run.createdAt,
     startedAt: run.startedAt,
     finishedAt: run.finishedAt,
@@ -351,15 +362,109 @@ function cacheRun(run) {
     const oldestId = runOrder.shift();
     runs.delete(oldestId);
   }
+  schedulePersistRuns();
+}
+
+function serializableRun(run) {
+  const { abortController, ...rest } = run;
+  return rest;
+}
+
+async function persistRunsNow() {
+  try {
+    const list = runOrder.map((id) => runs.get(id)).filter(Boolean).map(serializableRun);
+    await fsp.mkdir(path.dirname(RUNS_PATH), { recursive: true });
+    const tempPath = `${RUNS_PATH}.${process.pid}.tmp`;
+    await fsp.writeFile(tempPath, `${JSON.stringify({ version: 1, runs: list }, null, 2)}\n`, 'utf8');
+    await fsp.rename(tempPath, RUNS_PATH);
+  } catch {
+    // 任务索引持久化失败不影响当前任务执行。
+  }
+}
+
+function schedulePersistRuns() {
+  if (persistTimer) {
+    return;
+  }
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    persistRunsNow();
+  }, 200);
+  if (typeof persistTimer.unref === 'function') {
+    persistTimer.unref();
+  }
+}
+
+async function loadPersistedRuns() {
+  try {
+    const raw = await fsp.readFile(RUNS_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    const list = Array.isArray(parsed && parsed.runs) ? parsed.runs : [];
+    for (const item of list.slice(-MAX_RUNS)) {
+      if (!item || !item.id) {
+        continue;
+      }
+      if (['queued', 'running'].includes(item.status)) {
+        item.status = 'failed';
+        item.finishedAt = item.finishedAt || new Date().toISOString();
+        item.error = {
+          code: 'SERVER_RESTARTED',
+          message: '服务重启导致任务中断，请重新执行'
+        };
+        item.logs = Array.isArray(item.logs) ? item.logs : [];
+        item.logs.push({ time: nowLabel(), message: '服务重启，任务已中断' });
+        if (item.logs.length > 300) {
+          item.logs.splice(0, item.logs.length - 300);
+        }
+      }
+      item.abortController = null;
+      runs.set(item.id, item);
+      runOrder.push(item.id);
+    }
+  } catch {
+    // 首次运行或索引损坏时从空历史开始。
+  }
+}
+
+function enqueueRun(run, config) {
+  runQueue.push({ runId: run.id, config });
+  pumpRunQueue();
+}
+
+function pumpRunQueue() {
+  if (runningRunId) {
+    return;
+  }
+  while (runQueue.length) {
+    const next = runQueue.shift();
+    const run = runs.get(next.runId);
+    if (!run || run.status !== 'queued') {
+      continue;
+    }
+    runningRunId = run.id;
+    executeRun(run, next.config).finally(() => {
+      runningRunId = null;
+      pumpRunQueue();
+    });
+    return;
+  }
 }
 
 async function executeRun(run, config) {
+  if (run.status === 'stopped') {
+    return;
+  }
   run.status = 'running';
   run.startedAt = new Date().toISOString();
+  const controller = run.abortController || new AbortController();
+  run.abortController = controller;
+  appendLog(run, '开始执行任务');
+  await persistRunsNow();
 
   try {
     const result = await runCrawl(config, {
       runId: run.id,
+      signal: controller.signal,
       log(message) {
         appendLog(run, message);
       }
@@ -370,15 +475,24 @@ async function executeRun(run, config) {
     run.durationMs = result.durationMs;
     run.result = result;
   } catch (error) {
-    run.status = 'failed';
+    const stopped = (error && error.code === 'TASK_STOPPED') || controller.signal.aborted;
+    run.status = stopped ? 'stopped' : 'failed';
     run.finishedAt = new Date().toISOString();
     run.durationMs = Date.now() - Date.parse(run.startedAt);
-    run.error = {
-      code: error.code || 'CRAWL_FAILED',
-      message: error.message || String(error),
-      details: error.details || undefined
-    };
-    appendLog(run, `${run.error.code}: ${run.error.message}`);
+    if (stopped) {
+      run.error = null;
+      appendLog(run, '任务已停止');
+    } else {
+      run.error = {
+        code: error.code || 'CRAWL_FAILED',
+        message: error.message || String(error),
+        details: error.details || undefined
+      };
+      appendLog(run, `${run.error.code}: ${run.error.message}`);
+    }
+  } finally {
+    run.abortController = null;
+    await persistRunsNow();
   }
 }
 
@@ -440,10 +554,7 @@ async function handleCreateConfig(req, res, body) {
 
 async function handleUpdateConfig(req, res, id, body) {
   const updatedState = await updateConfig(id, body || {});
-  const configState = updatedState.configId === updatedState.activeId
-    ? updatedState
-    : await getConfigState();
-  sendJson(res, 200, { ok: true, ...configState });
+  sendJson(res, 200, { ok: true, ...updatedState });
 }
 
 async function handleActivateConfig(req, res, id) {
@@ -452,6 +563,16 @@ async function handleActivateConfig(req, res, id) {
 }
 
 async function handleDeleteConfig(req, res, id) {
+  const activeRun = Array.from(runs.values()).find(
+    (run) => run.configId === id && ['queued', 'running'].includes(run.status)
+  );
+  if (activeRun) {
+    sendError(res, 409, Object.assign(new Error('任务正在执行或排队中，请先停止后再删除'), {
+      code: 'TASK_ACTIVE',
+      details: { runId: activeRun.id }
+    }));
+    return;
+  }
   const configState = await deleteConfig(id);
   sendJson(res, 200, { ok: true, ...configState });
 }
@@ -471,17 +592,69 @@ async function handleStartBrowser(req, res, body) {
 }
 
 async function handleCreateRun(req, res, body) {
-  const configInput = body && body.config
-    ? body.config
-    : body && (body.pageUrl || body.apiUrl)
-      ? body
-      : await loadConfig();
+  let config;
+  let configId = '';
+  let configName = '';
+  if (body && typeof body.configId === 'string' && body.configId.trim()) {
+    const configState = await getConfigById(body.configId.trim());
+    config = configState.config;
+    configId = configState.configId;
+    configName = configState.configName;
+  } else {
+    const configInput = body && body.config
+      ? body.config
+      : body && (body.pageUrl || body.apiUrl)
+        ? body
+        : await loadConfig();
+    config = await saveConfig(configInput);
+    const configState = await getConfigState();
+    configId = configState.configId;
+    configName = configState.configName;
+  }
 
-  const config = await saveConfig(configInput);
+  const submissionId = body && typeof body.submissionId === 'string'
+    ? body.submissionId.trim().slice(0, 100)
+    : '';
+  if (submissionId) {
+    const now = Date.now();
+    for (const [key, entry] of recentSubmissions) {
+      if (now - entry.at > 15000) {
+        recentSubmissions.delete(key);
+      }
+    }
+    const existing = recentSubmissions.get(submissionId);
+    if (existing) {
+      const existingRun = runs.get(existing.runId);
+      if (existingRun) {
+        sendJson(res, 202, { ok: true, runId: existingRun.id, status: existingRun.status, duplicated: true });
+        return;
+      }
+      recentSubmissions.delete(submissionId);
+    }
+  }
+
+  if (configId) {
+    const activeRun = Array.from(runs.values()).find(
+      (item) => item.configId === configId && ['queued', 'running'].includes(item.status)
+    );
+    if (activeRun) {
+      sendError(res, 409, Object.assign(new Error('该任务正在执行中，请先停止后再重新爬取'), {
+        code: 'TASK_ALREADY_RUNNING',
+        details: { runId: activeRun.id }
+      }));
+      return;
+    }
+  }
+
   const id = crypto.randomUUID();
   const run = {
     id,
+    configId,
+    configName,
+    configType: config.type || 'api',
     status: 'queued',
+    stopRequested: false,
+    abortController: new AbortController(),
     createdAt: new Date().toISOString(),
     startedAt: null,
     finishedAt: null,
@@ -492,10 +665,103 @@ async function handleCreateRun(req, res, body) {
   };
 
   cacheRun(run);
+  if (submissionId) {
+    if (recentSubmissions.size > 500) {
+      const oldestKey = recentSubmissions.keys().next().value;
+      recentSubmissions.delete(oldestKey);
+    }
+    recentSubmissions.set(submissionId, { runId: id, at: Date.now() });
+  }
   appendLog(run, '任务已创建，等待执行');
-  setImmediate(() => executeRun(run, config));
+  await persistRunsNow();
+  enqueueRun(run, config);
 
   sendJson(res, 202, { ok: true, runId: id, status: run.status });
+}
+
+async function handleStopRun(req, res, id) {
+  const run = runs.get(id);
+  if (!run) {
+    sendError(res, 404, Object.assign(new Error('任务不存在'), { code: 'NOT_FOUND' }));
+    return;
+  }
+  if (!['queued', 'running'].includes(run.status)) {
+    sendJson(res, 200, { ok: true, alreadyStopped: true, run: serializeRun(run) });
+    return;
+  }
+
+  run.stopRequested = true;
+  appendLog(run, '收到停止请求，正在停止任务...');
+  if (run.status === 'queued') {
+    const queueIndex = runQueue.findIndex((item) => item.runId === run.id);
+    if (queueIndex >= 0) {
+      runQueue.splice(queueIndex, 1);
+    }
+    run.status = 'stopped';
+    run.finishedAt = new Date().toISOString();
+    run.durationMs = 0;
+    run.error = null;
+    appendLog(run, '任务已停止');
+    await persistRunsNow();
+  }
+  if (run.abortController) {
+    run.abortController.abort();
+  }
+  sendJson(res, 200, { ok: true, run: serializeRun(run) });
+}
+
+async function handleFtpTest(req, res, body) {
+  const input = body && typeof body === 'object'
+    ? (body.ftp && typeof body.ftp === 'object' ? body.ftp : body)
+    : {};
+  const result = await testFtpConnection(input);
+  sendJson(res, 200, { ok: true, ...result });
+}
+
+async function handleUploadRunToFtp(req, res, id, body) {
+  const run = runs.get(id);
+  if (!run || !run.result || !run.result.outputFile) {
+    sendError(res, 404, Object.assign(new Error('结果文件不存在'), { code: 'NOT_FOUND' }));
+    return;
+  }
+
+  let ftpConfig = body && body.ftp && typeof body.ftp === 'object' ? body.ftp : null;
+  if (!ftpConfig) {
+    try {
+      const configState = run.configId ? await getConfigById(run.configId) : await getConfigState();
+      ftpConfig = configState.config.ftp;
+    } catch {
+      ftpConfig = null;
+    }
+  }
+  if (!ftpConfig || !ftpConfig.enabled) {
+    sendError(res, 400, Object.assign(new Error('该任务未启用 FTP 上传，请先在任务配置中开启并保存'), {
+      code: 'FTP_DISABLED'
+    }));
+    return;
+  }
+
+  appendLog(run, '收到手动上传 FTP 请求...');
+  const ftpUpload = await uploadCrawlResult({
+    ftpConfig,
+    resultFilePath: run.result.outputFile,
+    attachmentFiles: collectRunAttachmentFiles(run.result),
+    log(message) {
+      appendLog(run, message);
+    }
+  });
+  if (!ftpUpload || !ftpUpload.ok) {
+    run.result.ftpUpload = ftpUpload || run.result.ftpUpload || null;
+    const error = new Error(ftpUpload && ftpUpload.error ? ftpUpload.error.message : 'FTP 上传失败');
+    error.code = ftpUpload && ftpUpload.error ? ftpUpload.error.code : 'FTP_UPLOAD_FAILED';
+    error.status = 502;
+    error.details = { ftpUpload };
+    throw error;
+  }
+
+  run.result.ftpUpload = ftpUpload;
+  await persistRunsNow();
+  sendJson(res, 200, { ok: true, ftpUpload, run: serializeRun(run) });
 }
 
 function cacheDebugCapture(record) {
@@ -721,6 +987,11 @@ async function handleApi(req, res, url) {
   }
 
   const configMatch = pathname.match(/^\/api\/configs\/([^/]+)$/);
+  if (req.method === 'GET' && configMatch) {
+    const configState = await getConfigById(configMatch[1]);
+    sendJson(res, 200, { ok: true, ...configState });
+    return;
+  }
   if (req.method === 'PUT' && configMatch) {
     const body = await readJsonBody(req);
     await handleUpdateConfig(req, res, configMatch[1], body);
@@ -764,6 +1035,12 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  if (req.method === 'POST' && pathname === '/api/ftp/test') {
+    const body = await readJsonBody(req);
+    await handleFtpTest(req, res, body);
+    return;
+  }
+
   if (req.method === 'GET' && pathname === '/api/runs') {
     sendJson(res, 200, {
       ok: true,
@@ -775,6 +1052,19 @@ async function handleApi(req, res, url) {
   const downloadMatch = pathname.match(/^\/api\/runs\/([^/]+)\/download$/);
   if (req.method === 'GET' && downloadMatch) {
     await handleDownload(req, res, downloadMatch[1]);
+    return;
+  }
+
+  const stopRunMatch = pathname.match(/^\/api\/runs\/([^/]+)\/stop$/);
+  if (req.method === 'POST' && stopRunMatch) {
+    await handleStopRun(req, res, stopRunMatch[1]);
+    return;
+  }
+
+  const uploadFtpMatch = pathname.match(/^\/api\/runs\/([^/]+)\/upload-ftp$/);
+  if (req.method === 'POST' && uploadFtpMatch) {
+    const body = await readJsonBody(req);
+    await handleUploadRunToFtp(req, res, uploadFtpMatch[1], body);
     return;
   }
 
@@ -841,9 +1131,11 @@ server.on('error', (error) => {
   process.exitCode = 1;
 });
 
-server.listen(PORT, HOST, () => {
-  console.log('Autoplay 本地控制台已启动');
-  console.log(`控制台：http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${PORT}`);
-  console.log(`CDP 端点：http://127.0.0.1:${cdp.DEFAULT_CDP_PORT}`);
-  console.log('可在控制台点击“一键启动 CDP”，再在新打开的浏览器中完成人工证书登录。');
+loadPersistedRuns().finally(() => {
+  server.listen(PORT, HOST, () => {
+    console.log('Autoplay 本地控制台已启动');
+    console.log(`控制台：http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${PORT}`);
+    console.log(`CDP 端点：http://127.0.0.1:${cdp.DEFAULT_CDP_PORT}`);
+    console.log('可在控制台点击“一键启动 CDP”，再在新打开的浏览器中完成人工证书登录。');
+  });
 });

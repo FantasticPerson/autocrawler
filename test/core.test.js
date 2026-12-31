@@ -1312,3 +1312,236 @@ test('配置库拒绝重名、空名称、非法配置、不存在配置和删�
     await fs.rm(paths.dir, { recursive: true, force: true });
   }
 });
+
+test('停止信号会在分页过程中中止采集且不写入结果文件', async () => {
+  const originals = {
+    getBrowserVersion: cdp.getBrowserVersion,
+    createPage: cdp.createPage,
+    connectToTarget: cdp.connectToTarget,
+    navigate: cdp.navigate,
+    getPageSnapshot: cdp.getPageSnapshot,
+    evaluate: cdp.evaluate,
+    closeTarget: cdp.closeTarget,
+    listPages: cdp.listPages
+  };
+  const tmpRoot = path.resolve(__dirname, '..', '.tmp');
+  await fs.mkdir(tmpRoot, { recursive: true });
+  const outputDir = await fs.mkdtemp(path.join(tmpRoot, 'stop-signal-test-'));
+  const controller = new AbortController();
+  let evaluations = 0;
+
+  cdp.getBrowserVersion = async () => ({ browser: 'Test Chrome', protocolVersion: '1.3' });
+  cdp.createPage = async () => ({ id: 'target-1' });
+  cdp.connectToTarget = async () => ({ close: async () => {} });
+  cdp.navigate = async () => {};
+  cdp.getPageSnapshot = async () => ({
+    url: 'https://example.test/home',
+    title: '首页',
+    readyState: 'complete'
+  });
+  cdp.closeTarget = async () => {};
+  cdp.listPages = async () => [];
+  cdp.evaluate = async () => {
+    evaluations += 1;
+    controller.abort();
+    return {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      url: 'https://example.test/api/list?page=1',
+      contentType: 'application/json',
+      headers: [['content-type', 'application/json']],
+      text: JSON.stringify({ data: { total: 20, rows: [{ id: '1' }] } }),
+      request: {
+        method: 'GET',
+        url: 'https://example.test/api/list?page=1',
+        headers: { Accept: 'application/json' },
+        body: ''
+      }
+    };
+  };
+
+  try {
+    await assert.rejects(
+      () => runCrawl({
+        pageUrl: 'https://example.test/home',
+        apiUrl: '/api/list',
+        method: 'GET',
+        queryParams: [{ key: 'page', value: '1' }],
+        headers: [{ key: 'Accept', value: 'application/json' }],
+        outputDir,
+        timeoutMs: 5000,
+        waitAfterLoadMs: 0,
+        pagination: {
+          enabled: true,
+          totalPath: 'data.total',
+          pageParam: 'page',
+          pageSize: 10,
+          startPage: 1
+        }
+      }, { signal: controller.signal }),
+      (error) => error.code === 'TASK_STOPPED'
+    );
+    assert.equal(evaluations, 1);
+    assert.deepEqual(await fs.readdir(outputDir), []);
+  } finally {
+    Object.assign(cdp, originals);
+    await fs.rm(outputDir, { recursive: true, force: true });
+  }
+});
+
+test('FTP 上传配置标准化与校验', () => {
+  const base = { pageUrl: 'https://example.test/home', apiUrl: '/api/list' };
+
+  const disabled = validateConfig({ ...base, ftp: { enabled: false } });
+  assert.deepEqual(disabled.ftp, {
+    enabled: false,
+    url: '',
+    user: '',
+    password: '',
+    remoteDir: ''
+  });
+
+  const enabled = validateConfig({
+    ...base,
+    ftp: {
+      enabled: true,
+      url: 'ftp://127.0.0.1:1001',
+      user: 'root',
+      password: 'secret',
+      remoteDir: 'upload/results/'
+    }
+  });
+  assert.deepEqual(enabled.ftp, {
+    enabled: true,
+    url: 'ftp://127.0.0.1:1001',
+    user: 'root',
+    password: 'secret',
+    remoteDir: '/upload/results'
+  });
+
+  assert.throws(
+    () => validateConfig({ ...base, ftp: { enabled: true, url: 'http://127.0.0.1', user: 'root' } }),
+    /ftp:\/\//
+  );
+  assert.throws(
+    () => validateConfig({ ...base, ftp: { enabled: true, url: 'ftp://127.0.0.1', user: '' } }),
+    /FTP 用户名/
+  );
+  assert.throws(
+    () => validateConfig({ ...base, ftp: { enabled: true, url: 'ftp://127.0.0.1', user: 'root', remoteDir: '/a/../b' } }),
+    /\.\./
+  );
+});
+
+test('任务分组标准化与长度校验', () => {
+  const base = { pageUrl: 'https://example.test/home', apiUrl: '/api/list' };
+  const normalized = validateConfig({ ...base, group: '  公告   列表  ' });
+  assert.equal(normalized.group, '公告 列表');
+  assert.equal(validateConfig({ ...base }).group, '');
+  assert.throws(
+    () => validateConfig({ ...base, group: '组'.repeat(41) }),
+    /任务分组不能超过 40 个字符/
+  );
+  assert.throws(
+    () => validateConfig({ ...base, group: '公告\u0007' }),
+    /非法控制字符/
+  );
+});
+
+test('接口请求与静态解析按响应字符集解码 GBK 文本', async () => {
+  const config = validateConfig({
+    pageUrl: 'https://example.test/home',
+    apiUrl: '/api/list',
+    method: 'GET'
+  });
+  const gbk = Buffer.concat([
+    Buffer.from('{"name":"', 'ascii'),
+    Buffer.from([0xb1, 0xea, 0xcc, 0xe2]),
+    Buffer.from('"}', 'ascii')
+  ]);
+  const response = await vm.runInNewContext(buildRequestExpression(config), {
+    URL,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    TextDecoder,
+    location: { href: 'https://example.test/home' },
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      url: 'https://example.test/api/list',
+      headers: {
+        get: (name) => (String(name).toLowerCase() === 'content-type' ? 'application/json; charset=gbk' : ''),
+        entries: () => [['content-type', 'application/json; charset=gbk']]
+      },
+      arrayBuffer: async () => gbk
+    })
+  });
+  assert.equal(JSON.parse(response.text).name, '标题');
+});
+
+test('详情请求失败后按重试次数重试并成功', async () => {
+  let calls = 0;
+  const result = await collectDetails({
+    items: [{ id: '1' }],
+    detail: {
+      idField: 'id',
+      apiUrl: '/api/detail/{{id}}',
+      method: 'GET',
+      queryParams: [],
+      headers: [],
+      body: '',
+      bodyType: 'json',
+      concurrency: 1,
+      delayMs: 0
+    },
+    timeoutMs: 5000,
+    loginKeywords: ['login'],
+    pageUrl: 'https://example.test/home',
+    pageSnapshot: {},
+    log: () => {},
+    retryCount: 1,
+    retryDelayMs: 0,
+    fetchDetail: async () => {
+      calls += 1;
+      const request = { method: 'GET', url: 'https://example.test/api/detail/1', headers: {}, body: '' };
+      if (calls === 1) {
+        return {
+          ok: false,
+          status: 502,
+          statusText: 'Bad Gateway',
+          url: request.url,
+          contentType: 'text/plain',
+          headers: [],
+          text: 'bad gateway',
+          request
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        url: request.url,
+        contentType: 'application/json',
+        headers: [],
+        text: '{"id":"1","name":"ok"}',
+        request
+      };
+    }
+  });
+  assert.equal(calls, 2);
+  assert.equal(result.succeeded, 1);
+  assert.equal(result.failed, 0);
+});
+
+test('重试配置默认值与范围标准化', () => {
+  const base = { pageUrl: 'https://example.test/home', apiUrl: '/api/list' };
+  const defaults = validateConfig(base);
+  assert.equal(defaults.retryCount, 2);
+  assert.equal(defaults.retryDelayMs, 800);
+  const clamped = validateConfig({ ...base, retryCount: 99, retryDelayMs: -5 });
+  assert.equal(clamped.retryCount, 5);
+  assert.equal(clamped.retryDelayMs, 0);
+});

@@ -1,5 +1,6 @@
 {
   "type": "api",
+  "group": "",
   "pageUrl": "https://内网系统地址/首页",
   "apiUrl": "/api/list",
   "method": "GET",
@@ -22,6 +23,8 @@
   "body": "",
   "bodyType": "json",
   "timeoutMs": 30000,
+  "retryCount": 2,
+  "retryDelayMs": 800,
   "waitAfterLoadMs": 800,
   "keepPageOpen": false,
   "outputDir": "data",
@@ -62,6 +65,13 @@
     "bodyType": "json",
     "concurrency": 2,
     "delayMs": 200
+  },
+  "ftp": {
+    "enabled": false,
+    "url": "",
+    "user": "",
+    "password": "",
+    "remoteDir": ""
   },
   "html": {
     "intervalMs": 1000,

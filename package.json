@@ -8,9 +8,10 @@
     "start": "node server.js",
     "crawl": "node crawl.js",
     "test": "node --test",
-    "check": "node --check server.js && node --check crawl.js && node --check lib/browser.js && node --check lib/config.js && node --check lib/cdp.js && node --check lib/crawler.js && node --check lib/html.js && node --check public/app.js"
+    "check": "node --check server.js && node --check crawl.js && node --check lib/browser.js && node --check lib/config.js && node --check lib/cdp.js && node --check lib/crawler.js && node --check lib/ftp.js && node --check lib/html.js && node --check public/app.js"
   },
   "dependencies": {
+    "basic-ftp": "^6.2.8",
     "chrome-remote-interface": "0.34.0",
     "yazl": "^3.3.1"
   },

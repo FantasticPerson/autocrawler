@@ -1,6 +1,23 @@
 'use strict';
 
 const state = {
+  view: 'tasks',
+  currentTaskId: '',
+  runs: [],
+  taskPollTimer: null,
+  taskActionBusyId: '',
+  taskCopyingId: '',
+  tasksRefreshing: false,
+  taskListPromise: null,
+  recentTaskStarts: new Map(),
+  stopPendingRunIds: new Set(),
+  lastDetailStartAt: 0,
+  refreshingStatus: false,
+  taskListSignature: '',
+  taskGroupFilter: null,
+  stopping: false,
+  testingFtp: false,
+  uploadingFtp: false,
   queryParams: [],
   headerParams: [],
   detailQueryParams: [],
@@ -22,6 +39,7 @@ const state = {
   dirty: false,
   configActionBusy: false,
   configDialogMode: null,
+  configDialogSource: null,
   htmlDebug: {
     stage: 'list',
     debugId: null,
@@ -32,6 +50,31 @@ const state = {
 };
 
 const dom = {
+  taskListView: document.getElementById('taskListView'),
+  taskDetailView: document.getElementById('taskDetailView'),
+  taskSummary: document.getElementById('taskSummary'),
+  taskGroupFilter: document.getElementById('taskGroupFilter'),
+  taskList: document.getElementById('taskList'),
+  taskListEmpty: document.getElementById('taskListEmpty'),
+  refreshTasks: document.getElementById('refreshTasks'),
+  newTaskFromList: document.getElementById('newTaskFromList'),
+  backToTasks: document.getElementById('backToTasks'),
+  detailTaskName: document.getElementById('detailTaskName'),
+  detailTaskMeta: document.getElementById('detailTaskMeta'),
+  detailTaskTypeBadge: document.getElementById('detailTaskTypeBadge'),
+  stopCrawl: document.getElementById('stopCrawl'),
+  runHistory: document.getElementById('runHistory'),
+  taskGroup: document.getElementById('taskGroup'),
+  taskGroupOptions: document.getElementById('taskGroupOptions'),
+  ftpEnabled: document.getElementById('ftpEnabled'),
+  ftpFields: document.getElementById('ftpFields'),
+  ftpUrl: document.getElementById('ftpUrl'),
+  ftpRemoteDir: document.getElementById('ftpRemoteDir'),
+  ftpUser: document.getElementById('ftpUser'),
+  ftpPassword: document.getElementById('ftpPassword'),
+  testFtp: document.getElementById('testFtp'),
+  ftpTestResult: document.getElementById('ftpTestResult'),
+  uploadFtp: document.getElementById('uploadFtp'),
   cdpBadge: document.getElementById('cdpBadge'),
   cdpBadgeText: document.getElementById('cdpBadgeText'),
   refreshStatus: document.getElementById('refreshStatus'),
@@ -44,14 +87,10 @@ const dom = {
   configsPath: document.getElementById('configsPath'),
   dataDir: document.getElementById('dataDir'),
   offlineHint: document.getElementById('offlineHint'),
-  configSelect: document.getElementById('configSelect'),
-  configTypeBadge: document.getElementById('configTypeBadge'),
   configDirtyBadge: document.getElementById('configDirtyBadge'),
   configMeta: document.getElementById('configMeta'),
   configPanelTitle: document.getElementById('configPanelTitle'),
   configPanelDescription: document.getElementById('configPanelDescription'),
-  newConfig: document.getElementById('newConfig'),
-  duplicateConfig: document.getElementById('duplicateConfig'),
   renameConfig: document.getElementById('renameConfig'),
   deleteConfig: document.getElementById('deleteConfig'),
   configDialog: document.getElementById('configDialog'),
@@ -160,6 +199,8 @@ const dom = {
   htmlDebugError: document.getElementById('htmlDebugError'),
   htmlDebugResult: document.getElementById('htmlDebugResult'),
   timeoutMs: document.getElementById('timeoutMs'),
+  retryCount: document.getElementById('retryCount'),
+  retryDelayMs: document.getElementById('retryDelayMs'),
   waitAfterLoadMs: document.getElementById('waitAfterLoadMs'),
   keepPageOpen: document.getElementById('keepPageOpen'),
   outputDir: document.getElementById('outputDir'),
@@ -231,6 +272,32 @@ function syncBrowserButtons() {
   dom.startBrowser.textContent = state.startingBrowser ? '启动中...' : '一键启动 CDP';
   dom.stopBrowser.disabled = busy || !state.cdpOnline;
   dom.stopBrowser.textContent = state.stoppingBrowser ? '关闭中...' : '关闭 CDP';
+  dom.refreshStatus.disabled = busy || state.refreshingStatus;
+}
+
+function createSubmissionId() {
+  try {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+  } catch {
+    // 回退到时间戳随机串。
+  }
+  return `sub-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function markDownloadBusy(anchor) {
+  if (!anchor || anchor.dataset.downloadBusy === '1') {
+    return false;
+  }
+  anchor.dataset.downloadBusy = '1';
+  const previousPointerEvents = anchor.style.pointerEvents;
+  anchor.style.pointerEvents = 'none';
+  window.setTimeout(() => {
+    delete anchor.dataset.downloadBusy;
+    anchor.style.pointerEvents = previousPointerEvents || '';
+  }, 1000);
+  return true;
 }
 
 function rowsFromConfig(rows) {
@@ -525,6 +592,31 @@ function syncHtmlRenderState() {
   dom.htmlRenderFields.hidden = !dom.htmlRenderEnabled.checked;
 }
 
+function syncFtpState() {
+  dom.ftpFields.hidden = !dom.ftpEnabled.checked;
+}
+
+function setFtpTestResult(message, type = '') {
+  dom.ftpTestResult.textContent = message || '';
+  dom.ftpTestResult.className = `ftp-test-result${type ? ` is-${type}` : ''}`;
+}
+
+function renderGroupOptions() {
+  if (!dom.taskGroupOptions) {
+    return;
+  }
+  const groups = Array.from(new Set(
+    (state.configs || [])
+      .map((task) => String(task.group || '').trim())
+      .filter(Boolean)
+  )).sort((left, right) => left.localeCompare(right, 'zh-CN'));
+  dom.taskGroupOptions.replaceChildren(...groups.map((name) => {
+    const option = document.createElement('option');
+    option.value = name;
+    return option;
+  }));
+}
+
 function configTypeLabel(type) {
   return type === 'html' ? 'HTML 页面采集' : '接口采集';
 }
@@ -673,9 +765,20 @@ function populateForm(config) {
   dom.htmlDetailAttachmentsDir.value = htmlDetailAttachments.dir || 'attachments';
   dom.htmlDetailAttachmentsMaxSizeMb.value = htmlDetailAttachments.maxSizeMb == null ? 50 : htmlDetailAttachments.maxSizeMb;
   dom.timeoutMs.value = safeConfig.timeoutMs || 30000;
+  dom.retryCount.value = safeConfig.retryCount == null ? 2 : safeConfig.retryCount;
+  dom.retryDelayMs.value = safeConfig.retryDelayMs == null ? 800 : safeConfig.retryDelayMs;
   dom.waitAfterLoadMs.value = safeConfig.waitAfterLoadMs == null ? 800 : safeConfig.waitAfterLoadMs;
   dom.keepPageOpen.checked = Boolean(safeConfig.keepPageOpen);
   dom.outputDir.value = safeConfig.outputDir || 'data';
+  dom.taskGroup.value = safeConfig.group || '';
+  const ftp = safeConfig.ftp || {};
+  dom.ftpEnabled.checked = Boolean(ftp.enabled);
+  dom.ftpUrl.value = ftp.url || '';
+  dom.ftpRemoteDir.value = ftp.remoteDir || '';
+  dom.ftpUser.value = ftp.user || '';
+  dom.ftpPassword.value = ftp.password || '';
+  setFtpTestResult('');
+  syncFtpState();
   dom.browserPath.value = safeConfig.browserPath || '';
   dom.browserProfileDir.value = safeConfig.browserProfileDir || '';
   dom.loginKeywords.value = Array.isArray(safeConfig.loginKeywords)
@@ -706,40 +809,23 @@ function markConfigDirty() {
 }
 
 function renderConfigManager() {
-  const options = state.configs.map((entry) => {
-    const option = document.createElement('option');
-    option.value = entry.id;
-    option.textContent = entry.name;
-    return option;
-  });
-  dom.configSelect.replaceChildren(...options);
-
   const hasConfigs = state.configs.length > 0;
-  if (hasConfigs) {
-    dom.configSelect.value = state.activeConfigId;
-  }
-
-  dom.configSelect.disabled = state.configActionBusy || !hasConfigs;
-  dom.newConfig.disabled = state.configActionBusy;
-  dom.duplicateConfig.disabled = state.configActionBusy || !hasConfigs;
   dom.renameConfig.disabled = state.configActionBusy || !hasConfigs;
-  dom.deleteConfig.disabled = state.configActionBusy || state.configs.length <= 1;
+  const taskActive = state.currentTaskId ? Boolean(activeRunForTask(state.currentTaskId)) : false;
+  dom.deleteConfig.disabled = state.configActionBusy || state.configs.length <= 1 || taskActive;
+  dom.deleteConfig.title = taskActive ? '任务执行中或排队中，请先停止后再删除' : '';
   dom.configDirtyBadge.hidden = !state.dirty;
 
   const activeSummary = state.configs.find((entry) => entry.id === state.activeConfigId) || null;
   if (!activeSummary) {
     dom.configMeta.textContent = hasConfigs ? '未选择配置' : '加载配置中...';
     dom.configMeta.title = '';
-    dom.configTypeBadge.textContent = configTypeLabel(state.configType);
-    dom.configTypeBadge.className = `badge config-type-badge ${state.configType === 'html' ? 'badge-html' : 'badge-info'}`;
     return;
   }
 
   const type = activeSummary.type === 'html' ? 'html' : 'api';
-  dom.configTypeBadge.textContent = type === 'html' ? 'HTML 采集' : '接口采集';
-  dom.configTypeBadge.className = `badge config-type-badge ${type === 'html' ? 'badge-html' : 'badge-info'}`;
 
-  const features = [configTypeLabel(type)];
+  const features = [activeSummary.group ? `分组 ${activeSummary.group}` : '未分组', configTypeLabel(type)];
   features.push(activeSummary.pageUrl || activeSummary.apiUrl ? (type === 'html' ? 'HTML 抓取' : '列表采集') : '空白配置');
   if (activeSummary.paginationEnabled) {
     features.push('自动分页');
@@ -750,11 +836,14 @@ function renderConfigManager() {
   if (activeSummary.detailEnabled) {
     features.push('详情采集');
   }
+  if (activeSummary.ftpEnabled) {
+    features.push('FTP 上传');
+  }
   const metaParts = [features.join(' · ')];
   if (state.configUpdatedAt) {
     metaParts.push(`保存于 ${formatTime(state.configUpdatedAt)}`);
   }
-  metaParts.push(`共 ${state.configs.length} 个配置`);
+  metaParts.push(`共 ${state.configs.length} 个任务`);
   dom.configMeta.textContent = metaParts.join(' · ');
   dom.configMeta.title = [activeSummary.method, activeSummary.apiUrl].filter(Boolean).join(' ');
 }
@@ -765,7 +854,7 @@ function applyConfigState(data, options = {}) {
   const preserveDirty = Boolean(options.preserveDirty);
 
   state.configs = Array.isArray(safeData.configs) ? safeData.configs : [];
-  state.activeConfigId = safeData.activeId || safeData.configId || '';
+  state.activeConfigId = safeData.configId || safeData.activeId || '';
   state.configName = safeData.configName || '';
   state.configUpdatedAt = safeData.updatedAt || '';
   const activeSummary = state.configs.find((entry) => entry.id === state.activeConfigId) || null;
@@ -790,6 +879,7 @@ function applyConfigState(data, options = {}) {
   if (!populate) {
     syncConfigTypeUI();
   }
+  renderGroupOptions();
   renderConfigManager();
 }
 
@@ -800,9 +890,16 @@ function confirmDiscardCurrentChanges(actionLabel) {
   return window.confirm(`当前配置有未保存修改，${actionLabel}后会丢失。确定继续吗？`);
 }
 
+function confirmLeaveDetail() {
+  if (state.view !== 'detail' || !state.dirty) {
+    return true;
+  }
+  return window.confirm('当前任务有未保存修改，返回任务列表后会丢失。确定继续吗？');
+}
+
 function suggestCopyName(baseName) {
   const existing = new Set(state.configs.map((entry) => entry.name));
-  const base = `${state.configName || baseName || '采集配置'} 副本`;
+  const base = `${baseName || state.configName || '采集任务'} 副本`;
   if (!existing.has(base)) {
     return base;
   }
@@ -818,37 +915,50 @@ function setConfigDialogError(message) {
   dom.configDialogError.hidden = !message;
 }
 
-function openConfigDialog(mode) {
+function openConfigDialog(mode, options = {}) {
   if (!['create', 'duplicate', 'rename'].includes(mode)) {
     return;
   }
-  if (mode !== 'create' && !state.activeConfigId) {
-    showToast('当前没有可操作的采集配置', 'error');
+  if (dom.configDialog.open) {
     return;
   }
-  if (mode === 'create' && !confirmDiscardCurrentChanges('新建空白配置')) {
+  const copySource = mode === 'duplicate' ? (options.source || null) : null;
+  if (mode === 'duplicate' && (!copySource || !copySource.config)) {
+    showToast('未找到要复制的任务', 'error');
+    return;
+  }
+  if (mode === 'rename' && !(state.currentTaskId || state.activeConfigId)) {
+    showToast('当前没有可操作的采集任务', 'error');
+    return;
+  }
+  if (mode === 'create' && !confirmDiscardCurrentChanges('新建空白任务')) {
     return;
   }
 
   const titles = {
-    create: ['新建采集配置', '先选择配置类型，再创建空白配置。创建后会立即切换过去，并保留现有配置。', '创建配置'],
-    duplicate: ['复制当前配置', '复制当前表单中的全部设置（包括尚未保存的修改）为新配置。', '复制配置'],
-    rename: ['重命名当前配置', '只修改当前配置的名称，不会改变表单内容和保存状态。', '保存名称']
+    create: ['新建采集任务', '先选择任务类型，再创建空白任务。创建后会进入任务详情。', '创建任务'],
+    duplicate: ['复制任务', '复制所选任务的全部设置为新任务，创建后会进入新任务详情。', '复制任务'],
+    rename: ['重命名当前任务', '只修改当前任务的名称，不会改变表单内容和保存状态。', '保存名称']
   };
   const [title, description, submitLabel] = titles[mode];
 
   state.configDialogMode = mode;
+  state.configDialogSource = copySource;
   dom.configDialogTitle.textContent = title;
   dom.configDialogDescription.textContent = description;
   dom.configDialogTypeField.hidden = mode === 'rename';
-  const selectedType = mode === 'create' ? 'api' : state.configType;
+  const selectedType = mode === 'create'
+    ? 'api'
+    : mode === 'duplicate'
+      ? (copySource.type === 'html' ? 'html' : 'api')
+      : state.configType;
   dom.configDialogTypeInputs.forEach((input) => {
     input.checked = input.value === selectedType;
     input.disabled = mode !== 'create';
   });
   updateConfigDialogTypeHint();
   dom.configDialogName.value = mode === 'duplicate'
-    ? suggestCopyName()
+    ? suggestCopyName(copySource.name)
     : mode === 'rename'
       ? state.configName
       : '';
@@ -896,6 +1006,7 @@ function closeConfigDialog(force = false) {
     dom.configDialog.removeAttribute('open');
   }
   state.configDialogMode = null;
+  state.configDialogSource = null;
 }
 
 async function handleConfigDialogSubmit(event) {
@@ -907,12 +1018,12 @@ async function handleConfigDialogSubmit(event) {
 
   const name = dom.configDialogName.value.trim();
   if (!name) {
-    setConfigDialogError('请填写配置名称');
+    setConfigDialogError('请填写任务名称');
     dom.configDialogName.focus();
     return;
   }
   if (name.length > 80) {
-    setConfigDialogError('配置名称不能超过 80 个字符');
+    setConfigDialogError('任务名称不能超过 80 个字符');
     dom.configDialogName.focus();
     return;
   }
@@ -931,12 +1042,17 @@ async function handleConfigDialogSubmit(event) {
         body: JSON.stringify({ name, type: configType })
       });
     } else if (mode === 'duplicate') {
+      const source = state.configDialogSource;
       payload = await apiRequest('/api/configs', {
         method: 'POST',
-        body: JSON.stringify({ name, type: state.configType, config: collectConfig() })
+        body: JSON.stringify({
+          name,
+          type: source && source.type ? source.type : (source && source.config && source.config.type) || 'api',
+          config: source ? source.config : {}
+        })
       });
     } else {
-      payload = await apiRequest(`/api/configs/${encodeURIComponent(state.activeConfigId)}`, {
+      payload = await apiRequest(`/api/configs/${encodeURIComponent(state.currentTaskId || state.activeConfigId)}`, {
         method: 'PUT',
         body: JSON.stringify({ name })
       });
@@ -945,18 +1061,18 @@ async function handleConfigDialogSubmit(event) {
     closeConfigDialog(true);
     if (mode === 'rename') {
       applyConfigState(payload, { populate: false, preserveDirty: true });
-      showToast(`配置已重命名为「${payload.configName}」`, 'success');
+      state.configName = payload.configName;
+      renderConfigManager();
+      renderDetailHeader();
+      showToast(`任务已重命名为「${payload.configName}」`, 'success');
     } else {
-      applyConfigState(payload, { populate: true });
       showToast(
         mode === 'create'
-          ? `已创建并切换到配置「${payload.configName}」`
-          : `已复制为配置「${payload.configName}」`,
+          ? `已创建任务「${payload.configName}」`
+          : `已复制为任务「${payload.configName}」`,
         'success'
       );
-      if (mode === 'create') {
-        dom.pageUrl.focus();
-      }
+      navigateToTask(payload.configId || payload.activeId);
     }
   } catch (error) {
     setConfigDialogError(error.message);
@@ -965,49 +1081,27 @@ async function handleConfigDialogSubmit(event) {
     state.configActionBusy = false;
     dom.configDialogSubmit.disabled = false;
     dom.configDialogSubmit.textContent = {
-      create: '创建配置',
-      duplicate: '复制配置',
+      create: '创建任务',
+      duplicate: '复制任务',
       rename: '保存名称'
     }[mode] || '确定';
     renderConfigManager();
   }
 }
 
-async function handleConfigSwitch() {
-  const nextId = dom.configSelect.value;
-  if (!nextId || nextId === state.activeConfigId || state.configActionBusy) {
-    return;
-  }
-  if (!confirmDiscardCurrentChanges('切换配置')) {
-    dom.configSelect.value = state.activeConfigId;
-    return;
-  }
-
-  state.configActionBusy = true;
-  renderConfigManager();
-  try {
-    const payload = await apiRequest(`/api/configs/${encodeURIComponent(nextId)}/activate`, {
-      method: 'POST'
-    });
-    applyConfigState(payload, { populate: true });
-    showToast(`已切换到配置「${payload.configName}」`, 'success');
-  } catch (error) {
-    dom.configSelect.value = state.activeConfigId;
-    showToast(error.message, 'error');
-  } finally {
-    state.configActionBusy = false;
-    renderConfigManager();
-  }
-}
-
 async function handleDeleteConfig() {
-  if (!state.activeConfigId || state.configs.length <= 1 || state.configActionBusy) {
+  const taskId = state.currentTaskId || state.activeConfigId;
+  if (!taskId || state.configs.length <= 1 || state.configActionBusy) {
+    return;
+  }
+  if (activeRunForTask(taskId)) {
+    showToast('任务正在执行或排队中，请先停止后再删除', 'error');
     return;
   }
 
-  const configName = state.configName || '当前配置';
+  const configName = state.configName || '当前任务';
   const dirtyNotice = state.dirty ? '当前未保存的修改也会一并丢失。' : '';
-  const confirmed = window.confirm(`确定删除配置「${configName}」吗？${dirtyNotice}此操作不可撤销。`);
+  const confirmed = window.confirm(`确定删除任务「${configName}」吗？${dirtyNotice}此操作不可撤销。`);
   if (!confirmed) {
     return;
   }
@@ -1015,11 +1109,11 @@ async function handleDeleteConfig() {
   state.configActionBusy = true;
   renderConfigManager();
   try {
-    const payload = await apiRequest(`/api/configs/${encodeURIComponent(state.activeConfigId)}`, {
+    await apiRequest(`/api/configs/${encodeURIComponent(taskId)}`, {
       method: 'DELETE'
     });
-    applyConfigState(payload, { populate: true });
-    showToast(`已删除配置「${configName}」`, 'success');
+    showToast(`已删除任务「${configName}」`, 'success');
+    navigateToTasks();
   } catch (error) {
     showToast(error.message, 'error');
   } finally {
@@ -1050,6 +1144,7 @@ function collectConfig() {
 
   return {
     type: state.configType,
+    group: dom.taskGroup.value.trim(),
     pageUrl: dom.pageUrl.value.trim(),
     apiUrl: dom.apiUrl.value.trim(),
     method: dom.method.value,
@@ -1058,6 +1153,8 @@ function collectConfig() {
     body: dom.body.value,
     bodyType: dom.bodyType.value,
     timeoutMs: Number(dom.timeoutMs.value) || 30000,
+    retryCount: dom.retryCount.value === '' ? 2 : Number(dom.retryCount.value),
+    retryDelayMs: dom.retryDelayMs.value === '' ? 800 : Number(dom.retryDelayMs.value),
     waitAfterLoadMs: Math.max(0, Number(dom.waitAfterLoadMs.value) || 0),
     keepPageOpen: dom.keepPageOpen.checked,
     outputDir: dom.outputDir.value.trim() || 'data',
@@ -1084,6 +1181,13 @@ function collectConfig() {
       bodyType: dom.detailBodyType.value,
       concurrency: concurrencyValue,
       delayMs: delayValue
+    },
+    ftp: {
+      enabled: dom.ftpEnabled.checked,
+      url: dom.ftpUrl.value.trim(),
+      user: dom.ftpUser.value.trim(),
+      password: dom.ftpPassword.value,
+      remoteDir: dom.ftpRemoteDir.value.trim()
     },
     html: {
       intervalMs: htmlIntervalMs,
@@ -1464,10 +1568,55 @@ function validateClientConfig(config) {
     return '会话页面 URL 格式不正确';
   }
 
+  if (config.group && String(config.group).length > 40) {
+    dom.taskGroup.focus();
+    return '任务分组不能超过 40 个字符';
+  }
+
+  const ftpError = validateClientFtpConfig(config);
+  if (ftpError) {
+    return ftpError;
+  }
+
   if (config.type === 'html') {
     return validateClientHtmlConfig(config);
   }
   return validateClientApiConfig(config);
+}
+
+function validateClientFtpConfig(config) {
+  const ftp = config && config.ftp ? config.ftp : {};
+  if (!ftp.enabled) {
+    return '';
+  }
+  if (!ftp.url) {
+    dom.ftpUrl.focus();
+    return '启用 FTP 上传后请填写 FTP 地址';
+  }
+  let parsed;
+  try {
+    parsed = new URL(ftp.url);
+  } catch {
+    dom.ftpUrl.focus();
+    return 'FTP 地址格式不正确，例如 ftp://192.168.1.10:21';
+  }
+  if (!['ftp:', 'ftps:'].includes(parsed.protocol)) {
+    dom.ftpUrl.focus();
+    return 'FTP 地址仅支持 ftp:// 或 ftps://';
+  }
+  if (!parsed.hostname) {
+    dom.ftpUrl.focus();
+    return 'FTP 地址缺少主机名';
+  }
+  if (!ftp.user) {
+    dom.ftpUser.focus();
+    return '启用 FTP 上传后请填写 FTP 用户名';
+  }
+  if (ftp.remoteDir && String(ftp.remoteDir).split('/').includes('..')) {
+    dom.ftpRemoteDir.focus();
+    return 'FTP 远程目录不能包含 ..';
+  }
+  return '';
 }
 
 function renderStatus(data) {
@@ -1496,7 +1645,11 @@ function renderStatus(data) {
 }
 
 async function refreshStatus(silent = false) {
-  dom.refreshStatus.disabled = true;
+  if (state.refreshingStatus) {
+    return;
+  }
+  state.refreshingStatus = true;
+  syncBrowserButtons();
   try {
     const data = await apiRequest('/api/status');
     renderStatus(data);
@@ -1505,7 +1658,8 @@ async function refreshStatus(silent = false) {
       showToast(error.message, 'error');
     }
   } finally {
-    dom.refreshStatus.disabled = false;
+    state.refreshingStatus = false;
+    syncBrowserButtons();
   }
 }
 
@@ -1681,26 +1835,746 @@ function renderRequestDetails(request, openByDefault = false) {
   dom.requestDetails.open = Boolean(openByDefault);
 }
 
-function setRunActive(active) {
-  state.runActive = active;
-  dom.startCrawl.disabled = active || state.starting;
+const RUN_STATUS_META = {
+  queued: ['排队中', 'badge-muted'],
+  running: ['执行中', 'badge-info'],
+  success: ['成功', 'badge-success'],
+  failed: ['失败', 'badge-danger'],
+  stopped: ['已停止', 'badge-muted']
+};
+
+function runStatusMeta(status) {
+  return RUN_STATUS_META[status] || ['未知', 'badge-muted'];
+}
+
+function setView(view) {
+  state.view = view;
+  dom.taskListView.hidden = view !== 'tasks';
+  dom.taskDetailView.hidden = view !== 'detail';
+}
+
+function parseRoute() {
+  const hash = String(window.location.hash || '').replace(/^#/, '');
+  const match = hash.match(/^\/tasks\/([^/]+)$/);
+  if (match) {
+    let taskId = match[1];
+    try {
+      taskId = decodeURIComponent(taskId);
+    } catch {
+      // 非法编码时按原始值处理。
+    }
+    return { view: 'detail', taskId };
+  }
+  return { view: 'tasks', taskId: '' };
+}
+
+function navigateToTasks() {
+  if (window.location.hash === '#/tasks' || !window.location.hash) {
+    applyRoute();
+    return;
+  }
+  window.location.hash = '#/tasks';
+}
+
+function navigateToTask(taskId) {
+  if (!taskId) {
+    navigateToTasks();
+    return;
+  }
+  const target = `#/tasks/${encodeURIComponent(taskId)}`;
+  if (window.location.hash === target) {
+    applyRoute();
+    return;
+  }
+  window.location.hash = target;
+}
+
+async function applyRoute() {
+  const route = parseRoute();
+  stopPolling();
+  if (route.view === 'detail') {
+    stopTaskListPolling();
+    if (!route.taskId) {
+      navigateToTasks();
+      return;
+    }
+    if (state.currentTaskId !== route.taskId) {
+      const opened = await openTaskDetail(route.taskId);
+      if (!opened) {
+        navigateToTasks();
+        return;
+      }
+    }
+    setView('detail');
+    renderDetailHeader();
+  } else {
+    state.currentTaskId = '';
+    state.activeRunId = null;
+    setRunActive(false);
+    setConfigDirty(false);
+    setView('tasks');
+    document.title = 'Autoplay · 采集控制台';
+    await loadTaskList();
+    renderTaskList(true);
+    startTaskListPolling();
+  }
+}
+
+function syncRunButtons() {
+  const busy = state.stopping;
+  const stopPending = Boolean(state.activeRunId && state.stopPendingRunIds.has(state.activeRunId));
+  dom.stopCrawl.hidden = !state.runActive;
+  dom.stopCrawl.disabled = !state.runActive || busy || stopPending || state.starting || !state.activeRunId;
+  dom.stopCrawl.textContent = busy || stopPending ? '停止中...' : '停止爬取';
+  dom.startCrawl.disabled = state.runActive || state.starting;
   dom.startCrawl.textContent = state.starting
     ? '提交中...'
-    : active
+    : state.runActive
       ? '任务执行中...'
-      : state.configType === 'html'
-        ? '开始抓取 HTML'
-        : '开始请求接口';
+      : '开始爬取';
+  if (!state.saving) {
+    dom.saveConfig.disabled = state.starting;
+  }
+}
+
+function setRunActive(active) {
+  state.runActive = Boolean(active);
+  syncRunButtons();
+}
+
+function renderDetailHeader() {
+  const task = state.configs.find((entry) => entry.id === state.currentTaskId) || null;
+  const isHtml = state.configType === 'html';
+  dom.detailTaskName.textContent = state.configName || (task ? task.name : '任务详情');
+  dom.detailTaskTypeBadge.textContent = isHtml ? 'HTML 采集' : '接口采集';
+  dom.detailTaskTypeBadge.className = `badge ${isHtml ? 'badge-html' : 'badge-info'}`;
+  const parts = [];
+  if (task && task.group) {
+    parts.push(`分组 ${task.group}`);
+  }
+  if (task && task.updatedAt) {
+    parts.push(`更新于 ${formatTime(task.updatedAt)}`);
+  }
+  if (task) {
+    const target = [task.method, task.pageUrl || task.apiUrl].filter(Boolean).join(' ');
+    if (target) {
+      parts.push(target);
+    }
+  }
+  dom.detailTaskMeta.textContent = parts.join(' · ') || '任务配置';
+  dom.detailTaskMeta.title = parts.join(' · ');
+  document.title = `${state.configName || '任务详情'} · Autoplay`;
+}
+
+function resetRunPanel() {
+  state.activeRunId = null;
+  setRunActive(false);
+  setBadge(dom.runBadge, dom.runBadgeText, '未执行', 'badge-muted');
+  dom.runMeta.textContent = '该任务还没有执行记录';
+  dom.logs.textContent = '等待开始采集...';
+  dom.authAlert.hidden = true;
+  dom.downloadLink.hidden = true;
+  dom.uploadFtp.hidden = true;
+  dom.uploadFtp.disabled = false;
+  dom.uploadFtp.textContent = '上传到 FTP';
+  renderRequestDetails(null);
+  renderMeta([]);
+  dom.resultPreview.classList.add('empty');
+  dom.resultPreview.textContent = '还没有可展示的响应数据';
+}
+
+function updateRunInState(run) {
+  if (!run || !run.id) {
+    return;
+  }
+  const index = state.runs.findIndex((item) => item.id === run.id);
+  if (index >= 0) {
+    state.runs[index] = run;
+  } else {
+    state.runs.unshift(run);
+  }
+}
+
+function runsForCurrentTask() {
+  return state.runs.filter((run) => run.configId === state.currentTaskId);
+}
+
+function renderRunHistory(runs) {
+  const list = (runs || []).slice(0, 8);
+  dom.runHistory.hidden = list.length === 0;
+  dom.runHistory.replaceChildren();
+  for (const run of list) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `run-history-item${run.id === state.activeRunId ? ' is-active' : ''}`;
+    button.dataset.runId = run.id;
+    const left = document.createElement('span');
+    left.textContent = `${formatTime(run.startedAt || run.createdAt)} · ${formatDuration(run.durationMs)}`;
+    const [label, statusClass] = runStatusMeta(run.status);
+    const badge = document.createElement('span');
+    badge.className = `badge ${statusClass}`;
+    badge.textContent = label;
+    button.append(left, badge);
+    dom.runHistory.appendChild(button);
+  }
+}
+
+function selectRun(runId) {
+  const run = state.runs.find((item) => item.id === runId);
+  if (!run) {
+    return;
+  }
+  state.activeRunId = run.id;
+  renderRunHistory(runsForCurrentTask());
+  renderRun(run);
+  const active = ['queued', 'running'].includes(run.status);
+  setRunActive(active);
+  if (active) {
+    beginPolling(run.id);
+  } else {
+    stopPolling();
+  }
+}
+
+async function loadTaskRuns(taskId) {
+  try {
+    const payload = await apiRequest('/api/runs');
+    state.runs = Array.isArray(payload.runs) ? payload.runs : [];
+  } catch {
+    state.runs = [];
+  }
+  pruneStopPendingRuns();
+  const runs = state.runs.filter((run) => run.configId === taskId);
+  renderRunHistory(runs);
+  renderConfigManager();
+  if (runs.length) {
+    selectRun(runs[0].id);
+  } else {
+    resetRunPanel();
+  }
+}
+
+async function openTaskDetail(taskId) {
+  try {
+    const payload = await apiRequest(`/api/configs/${encodeURIComponent(taskId)}`);
+    state.currentTaskId = payload.configId || taskId;
+    applyConfigState(payload, { populate: true });
+    setView('detail');
+    renderDetailHeader();
+    resetRunPanel();
+    await loadTaskRuns(state.currentTaskId);
+    return true;
+  } catch (error) {
+    showToast(error.message, 'error');
+    return false;
+  }
+}
+
+function latestRunForTask(taskId) {
+  return state.runs.find((run) => run.configId === taskId) || null;
+}
+
+function pruneStopPendingRuns() {
+  if (!state.stopPendingRunIds.size) {
+    return;
+  }
+  for (const runId of Array.from(state.stopPendingRunIds)) {
+    const run = state.runs.find((item) => item.id === runId);
+    if (!run || !['queued', 'running'].includes(run.status)) {
+      state.stopPendingRunIds.delete(runId);
+    }
+  }
+}
+
+function latestDownloadableRunForTask(taskId) {
+  return state.runs.find(
+    (run) => run.configId === taskId && run.result && run.result.downloadUrl
+  ) || null;
+}
+
+function activeRunForTask(taskId) {
+  return state.runs.find((run) => run.configId === taskId && ['queued', 'running'].includes(run.status)) || null;
+}
+
+function taskFeatures(task) {
+  const features = [];
+  if (task.paginationEnabled) {
+    features.push('自动分页');
+  }
+  if (task.renderEnabled) {
+    features.push('渲染抓取');
+  }
+  if (task.detailEnabled) {
+    features.push('详情采集');
+  }
+  if (task.ftpEnabled) {
+    features.push('FTP 上传');
+  }
+  return features;
+}
+
+function groupTasksByGroup(tasks) {
+  const groups = new Map();
+  for (const task of tasks) {
+    const key = String(task.group || '').trim();
+    if (!groups.has(key)) {
+      groups.set(key, []);
+    }
+    groups.get(key).push(task);
+  }
+  const ordered = Array.from(groups.keys())
+    .filter(Boolean)
+    .sort((left, right) => left.localeCompare(right, 'zh-CN'))
+    .map((name) => ({ key: name, name, tasks: groups.get(name) }));
+  if (groups.has('')) {
+    ordered.push({ key: '', name: '未分组', tasks: groups.get('') });
+  }
+  return ordered;
+}
+
+function renderTaskGroupFilterChips(groups, totalCount) {
+  if (!dom.taskGroupFilter) {
+    return;
+  }
+  const chips = [{ key: null, label: '全部', count: totalCount }]
+    .concat(groups.map((group) => ({ key: group.key, label: group.name, count: group.tasks.length })));
+  dom.taskGroupFilter.replaceChildren(...chips.map((chip) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `task-group-chip${state.taskGroupFilter === chip.key ? ' is-active' : ''}`;
+    button.dataset.groupFilter = chip.key === null
+      ? '__all__'
+      : (chip.key === '' ? '__ungrouped__' : chip.key);
+    const label = document.createElement('span');
+    label.textContent = chip.label;
+    const count = document.createElement('span');
+    count.className = 'task-group-chip-count';
+    count.textContent = String(chip.count);
+    button.append(label, count);
+    return button;
+  }));
+}
+
+function buildTaskListSignature() {
+  return JSON.stringify({
+    busy: state.taskActionBusyId,
+    copying: state.taskCopyingId,
+    stopping: Array.from(state.stopPendingRunIds).sort(),
+    filter: state.taskGroupFilter === null ? '__all__' : state.taskGroupFilter,
+    configs: (state.configs || []).map((task) => [
+      task.id,
+      task.name,
+      task.group || '',
+      task.type,
+      task.pageUrl,
+      task.apiUrl,
+      task.method,
+      task.paginationEnabled,
+      task.renderEnabled,
+      task.detailEnabled,
+      task.ftpEnabled,
+      task.updatedAt
+    ]),
+    runs: (state.runs || []).map((run) => [
+      run.id,
+      run.configId,
+      run.status,
+      run.startedAt,
+      run.durationMs,
+      run.result && run.result.downloadUrl ? 1 : 0
+    ])
+  });
+}
+
+function renderTaskList(force = false) {
+  if (!dom.taskList) {
+    return;
+  }
+  const tasks = state.configs || [];
+  const groups = groupTasksByGroup(tasks);
+  if (state.taskGroupFilter !== null && !groups.some((group) => group.key === state.taskGroupFilter)) {
+    state.taskGroupFilter = null;
+  }
+  const signature = buildTaskListSignature();
+  if (!force && signature === state.taskListSignature) {
+    return;
+  }
+  state.taskListSignature = signature;
+
+  const runningCount = tasks.filter((task) => activeRunForTask(task.id)).length;
+  const successCount = tasks.filter((task) => {
+    const run = latestRunForTask(task.id);
+    return run && run.status === 'success';
+  }).length;
+  const failedCount = tasks.filter((task) => {
+    const run = latestRunForTask(task.id);
+    return run && run.status === 'failed';
+  }).length;
+
+  const summaryItems = [
+    ['任务总数', tasks.length],
+    ['运行中', runningCount],
+    ['最近成功', successCount],
+    ['最近失败', failedCount]
+  ];
+  dom.taskSummary.replaceChildren(...summaryItems.map(([label, value]) => {
+    const item = document.createElement('span');
+    item.className = 'task-summary-item';
+    const strong = document.createElement('strong');
+    strong.textContent = String(value);
+    const text = document.createElement('span');
+    text.textContent = label;
+    item.append(strong, text);
+    return item;
+  }));
+
+  renderTaskGroupFilterChips(groups, tasks.length);
+
+  dom.taskList.replaceChildren();
+  dom.taskListEmpty.hidden = tasks.length > 0;
+  for (const task of tasks) {
+    const groupKey = String(task.group || '').trim();
+    if (state.taskGroupFilter !== null && groupKey !== state.taskGroupFilter) {
+      continue;
+    }
+    const activeRun = activeRunForTask(task.id);
+    const latestRun = latestRunForTask(task.id);
+    const downloadableRun = latestDownloadableRunForTask(task.id);
+    const card = document.createElement('article');
+    card.className = `task-card${activeRun ? ' is-running' : ''}`;
+    card.dataset.taskId = task.id;
+    card.tabIndex = 0;
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-label', `打开任务 ${task.name}`);
+
+    const main = document.createElement('div');
+    main.className = 'task-card-main';
+    const title = document.createElement('div');
+    title.className = 'task-card-title';
+    const name = document.createElement('h3');
+    name.textContent = task.name;
+    const typeBadge = document.createElement('span');
+    typeBadge.className = `badge ${task.type === 'html' ? 'badge-html' : 'badge-info'}`;
+    typeBadge.textContent = task.type === 'html' ? 'HTML 采集' : '接口采集';
+    const groupBadge = document.createElement('span');
+    groupBadge.className = `badge ${groupKey ? 'badge-group' : 'badge-muted'}`;
+    groupBadge.textContent = groupKey || '未分组';
+    title.append(name, typeBadge, groupBadge);
+    for (const feature of taskFeatures(task)) {
+      const badge = document.createElement('span');
+      badge.className = 'badge badge-muted';
+      badge.textContent = feature;
+      title.append(badge);
+    }
+
+    const target = document.createElement('p');
+    target.className = 'task-card-target';
+    const targetParts = [task.method, task.pageUrl].filter(Boolean);
+    if (task.apiUrl && task.apiUrl !== task.pageUrl) {
+      targetParts.push(task.apiUrl);
+    }
+    target.textContent = targetParts.join(' ') || '未填写采集地址';
+    target.title = target.textContent;
+
+    const meta = document.createElement('div');
+    meta.className = 'task-card-meta';
+    if (latestRun) {
+      const [label, statusClass] = runStatusMeta(latestRun.status);
+      const badge = document.createElement('span');
+      badge.className = `badge ${statusClass}`;
+      badge.textContent = label;
+      const time = document.createElement('span');
+      const startedAt = latestRun.startedAt || latestRun.createdAt;
+      time.textContent = startedAt
+        ? `${formatTime(startedAt)}${latestRun.durationMs != null ? ` · ${formatDuration(latestRun.durationMs)}` : ''}`
+        : '-';
+      meta.append(badge, time);
+    } else {
+      const empty = document.createElement('span');
+      empty.textContent = '尚未运行';
+      meta.append(empty);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'task-card-actions';
+    const listBusy = Boolean(state.taskActionBusyId || state.taskCopyingId);
+    const openButton = document.createElement('button');
+    openButton.type = 'button';
+    openButton.className = 'button button-secondary';
+    openButton.dataset.action = 'open';
+    openButton.textContent = '详情';
+    const copyButton = document.createElement('button');
+    copyButton.type = 'button';
+    copyButton.className = 'button button-secondary';
+    copyButton.dataset.action = 'copy';
+    copyButton.disabled = listBusy;
+    copyButton.textContent = state.taskCopyingId === task.id ? '复制中...' : '复制';
+    actions.append(openButton, copyButton);
+
+    if (downloadableRun) {
+      const downloadLink = document.createElement('a');
+      downloadLink.className = 'button button-secondary';
+      downloadLink.dataset.action = 'download';
+      downloadLink.href = downloadableRun.result.downloadUrl;
+      downloadLink.setAttribute('download', '');
+      downloadLink.textContent = '下载';
+      const runTime = downloadableRun.startedAt || downloadableRun.createdAt;
+      downloadLink.title = `下载 ${runTime ? formatTime(runTime) : ''} 的结果${downloadableRun.result.downloadKind === 'zip' ? '包（ZIP）' : ''}`;
+      actions.append(downloadLink);
+    }
+
+    if (activeRun) {
+      const stopButton = document.createElement('button');
+      stopButton.type = 'button';
+      stopButton.className = 'button button-danger';
+      stopButton.dataset.action = 'stop';
+      stopButton.dataset.runId = activeRun.id;
+      const stopPending = state.stopPendingRunIds.has(activeRun.id)
+        || (state.taskActionBusyId === activeRun.id && state.stopping);
+      stopButton.disabled = listBusy || stopPending;
+      stopButton.textContent = stopPending ? '停止中...' : '停止';
+      actions.append(stopButton);
+    } else {
+      const crawlButton = document.createElement('button');
+      crawlButton.type = 'button';
+      crawlButton.className = 'button button-primary';
+      crawlButton.dataset.action = 'crawl';
+      crawlButton.disabled = listBusy;
+      crawlButton.textContent = state.taskActionBusyId === task.id ? '提交中...' : '爬取';
+      actions.append(crawlButton);
+    }
+
+    main.append(title, target, meta);
+    card.append(main, actions);
+    dom.taskList.appendChild(card);
+  }
+}
+
+function stopTaskListPolling() {
+  if (state.taskPollTimer) {
+    window.clearTimeout(state.taskPollTimer);
+    state.taskPollTimer = null;
+  }
+}
+
+function startTaskListPolling() {
+  stopTaskListPolling();
+  const tick = async () => {
+    if (state.view !== 'tasks') {
+      return;
+    }
+    await loadTaskList(true);
+    const hasActive = (state.runs || []).some((run) => ['queued', 'running'].includes(run.status));
+    state.taskPollTimer = window.setTimeout(tick, hasActive ? 800 : 2500);
+  };
+  state.taskPollTimer = window.setTimeout(tick, 800);
+}
+
+function syncTaskListControls() {
+  if (!dom.refreshTasks) {
+    return;
+  }
+  dom.refreshTasks.disabled = Boolean(state.tasksRefreshing);
+  dom.refreshTasks.textContent = state.tasksRefreshing ? '刷新中...' : '刷新列表';
+}
+
+async function loadTaskList(silent = false) {
+  if (state.taskListPromise && (silent || state.tasksRefreshing)) {
+    return state.taskListPromise;
+  }
+  if (!silent) {
+    state.tasksRefreshing = true;
+    syncTaskListControls();
+  }
+  const loadPromise = (async () => {
+    try {
+      const [configData, runsData] = await Promise.all([
+        apiRequest('/api/config'),
+        apiRequest('/api/runs')
+      ]);
+      state.configs = Array.isArray(configData.configs) ? configData.configs : [];
+      state.runs = Array.isArray(runsData.runs) ? runsData.runs : [];
+      pruneStopPendingRuns();
+      renderGroupOptions();
+      if (configData.configsPath) {
+        state.configsPath = configData.configsPath;
+        dom.configsPath.textContent = state.configsPath;
+        dom.configsPath.title = state.configsPath;
+      }
+      renderTaskList();
+    } catch (error) {
+      if (!silent) {
+        showToast(error.message, 'error');
+      }
+    } finally {
+      if (!silent) {
+        state.tasksRefreshing = false;
+        syncTaskListControls();
+      }
+      if (state.taskListPromise === loadPromise) {
+        state.taskListPromise = null;
+      }
+    }
+  })();
+  state.taskListPromise = loadPromise;
+  return loadPromise;
+}
+
+async function startTaskCrawl(taskId) {
+  if (!taskId || state.taskActionBusyId || state.taskCopyingId) {
+    return;
+  }
+  const now = Date.now();
+  const lastStart = state.recentTaskStarts.get(taskId) || 0;
+  if (now - lastStart < 1500) {
+    showToast('任务刚刚启动，请稍候再试', 'info');
+    return;
+  }
+  state.recentTaskStarts.set(taskId, now);
+  state.taskActionBusyId = taskId;
+  renderTaskList();
+  let queuedRun = null;
+  try {
+    const payload = await apiRequest('/api/crawl', {
+      method: 'POST',
+      body: JSON.stringify({ configId: taskId, submissionId: createSubmissionId() })
+    });
+    const task = state.configs.find((entry) => entry.id === taskId) || null;
+    queuedRun = {
+      id: payload.runId,
+      configId: taskId,
+      configName: task && task.name ? task.name : '',
+      configType: task && task.type ? task.type : '',
+      status: 'queued',
+      createdAt: new Date().toISOString(),
+      startedAt: null,
+      finishedAt: null,
+      durationMs: null,
+      logs: [],
+      result: null,
+      error: null
+    };
+    updateRunInState(queuedRun);
+    showToast('采集任务已提交', 'success');
+  } catch (error) {
+    state.recentTaskStarts.delete(taskId);
+    showToast(error.message, 'error');
+  } finally {
+    state.taskActionBusyId = '';
+    await loadTaskList(true);
+    if (queuedRun && !state.runs.some((run) => run.id === queuedRun.id)) {
+      state.runs.unshift(queuedRun);
+    }
+    renderTaskList();
+    startTaskListPolling();
+  }
+}
+
+async function copyTaskFromList(taskId) {
+  if (!taskId || state.taskCopyingId || state.taskActionBusyId) {
+    return;
+  }
+  const task = state.configs.find((entry) => entry.id === taskId);
+  if (!task) {
+    return;
+  }
+  state.taskCopyingId = taskId;
+  renderTaskList();
+  try {
+    const payload = await apiRequest(`/api/configs/${encodeURIComponent(taskId)}`);
+    openConfigDialog('duplicate', {
+      source: {
+        name: payload.configName || task.name,
+        type: payload.config && payload.config.type ? payload.config.type : task.type,
+        config: payload.config
+      }
+    });
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    state.taskCopyingId = '';
+    renderTaskList();
+  }
+}
+
+async function stopRun(runId) {
+  if (!runId || state.stopping || state.stopPendingRunIds.has(runId)) {
+    return;
+  }
+  state.stopping = true;
+  state.taskActionBusyId = runId;
+  state.stopPendingRunIds.add(runId);
+  syncRunButtons();
+  if (state.view === 'tasks') {
+    renderTaskList();
+  }
+  let stopSent = false;
+  try {
+    await apiRequest(`/api/runs/${encodeURIComponent(runId)}/stop`, { method: 'POST' });
+    stopSent = true;
+    showToast('已发送停止请求', 'success');
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    state.stopping = false;
+    state.taskActionBusyId = '';
+    if (!stopSent) {
+      state.stopPendingRunIds.delete(runId);
+    }
+    if (state.view === 'tasks') {
+      await loadTaskList(true);
+      renderTaskList();
+      startTaskListPolling();
+    } else {
+      syncRunButtons();
+      try {
+        const payload = await apiRequest(`/api/runs/${encodeURIComponent(runId)}`);
+        updateRunInState(payload.run);
+        pruneStopPendingRuns();
+        if (state.activeRunId === runId) {
+          renderRun(payload.run);
+          setRunActive(['queued', 'running'].includes(payload.run.status));
+          renderConfigManager();
+        }
+        renderRunHistory(runsForCurrentTask());
+      } catch {
+        // 状态刷新失败时保留轮询继续更新。
+      }
+    }
+  }
+}
+
+function handleTaskListClick(event) {
+  const card = event.target.closest('.task-card');
+  if (!card) {
+    return;
+  }
+  const control = event.target.closest('[data-action]');
+  if (!control) {
+    navigateToTask(card.dataset.taskId);
+    return;
+  }
+  event.stopPropagation();
+  const action = control.dataset.action;
+  if (action === 'open') {
+    navigateToTask(card.dataset.taskId);
+  } else if (action === 'crawl') {
+    startTaskCrawl(card.dataset.taskId);
+  } else if (action === 'stop') {
+    stopRun(card.dataset.runId);
+  } else if (action === 'copy') {
+    copyTaskFromList(card.dataset.taskId);
+  } else if (action === 'download') {
+    // 保持链接默认下载行为，同时避免触发卡片点击进入详情。
+    if (!markDownloadBusy(control)) {
+      event.preventDefault();
+    }
+    return;
+  }
 }
 
 function renderRun(run) {
-  const statusMap = {
-    queued: ['排队中', 'badge-muted'],
-    running: ['执行中', 'badge-info'],
-    success: ['成功', 'badge-success'],
-    failed: ['失败', 'badge-danger']
-  };
-  const [statusLabel, statusClass] = statusMap[run.status] || ['未知', 'badge-muted'];
+  const [statusLabel, statusClass] = runStatusMeta(run.status);
   setBadge(dom.runBadge, dom.runBadgeText, statusLabel, statusClass);
 
   const shortId = run.id ? run.id.slice(0, 8) : '';
@@ -1725,6 +2599,18 @@ function renderRun(run) {
   dom.authAlert.hidden = true;
   dom.downloadLink.hidden = true;
   renderRequestDetails(null);
+
+  if (run.status === 'stopped' && !run.result) {
+    renderMeta([
+      ['任务状态', '已停止'],
+      ['开始时间', run.startedAt ? formatTime(run.startedAt) : '-'],
+      ['停止时间', run.finishedAt ? formatTime(run.finishedAt) : '-'],
+      ['任务耗时', formatDuration(run.durationMs)]
+    ]);
+    dom.resultPreview.classList.remove('empty');
+    dom.resultPreview.textContent = '任务已停止，未生成结果文件。';
+    return;
+  }
 
   if (run.result) {
     const result = run.result;
@@ -1797,6 +2683,16 @@ function renderRun(run) {
       }
     }
 
+    if (result.ftpUpload) {
+      const ftpUpload = result.ftpUpload;
+      metaItems.push([
+        'FTP 上传',
+        ftpUpload.ok
+          ? `成功 · ${ftpUpload.remotePath}`
+          : `失败 · ${ftpUpload.error && ftpUpload.error.message ? ftpUpload.error.message : '上传失败'}`
+      ]);
+    }
+
     renderMeta(metaItems);
     renderRequestDetails(actualRequest, false);
 
@@ -1806,6 +2702,9 @@ function renderRun(run) {
     dom.downloadLink.title = result.outputFile || '下载原始结果';
     dom.downloadLink.textContent = result.downloadKind === 'zip' ? '下载结果包（ZIP）' : '下载原始结果';
     dom.downloadLink.hidden = !result.downloadUrl;
+    dom.uploadFtp.hidden = !result.downloadUrl;
+    dom.uploadFtp.disabled = state.uploadingFtp;
+    dom.uploadFtp.textContent = state.uploadingFtp ? '上传中...' : '上传到 FTP';
     return;
   }
 
@@ -1882,7 +2781,13 @@ function beginPolling(runId) {
       }
 
       const run = payload.run;
-      renderRun(run);
+      updateRunInState(run);
+      pruneStopPendingRuns();
+      if (state.view === 'detail') {
+        renderRunHistory(runsForCurrentTask());
+        renderRun(run);
+        renderConfigManager();
+      }
 
       if (['queued', 'running'].includes(run.status)) {
         state.pollTimer = window.setTimeout(tick, 600);
@@ -1899,29 +2804,8 @@ function beginPolling(runId) {
   tick();
 }
 
-async function loadLatestRun() {
-  try {
-    const payload = await apiRequest('/api/runs');
-    if (!payload || !payload.runs || !payload.runs.length) {
-      return;
-    }
-
-    const run = payload.runs[0];
-    state.activeRunId = run.id;
-    renderRun(run);
-    if (['queued', 'running'].includes(run.status)) {
-      setRunActive(true);
-      beginPolling(run.id);
-    } else {
-      setRunActive(false);
-    }
-  } catch {
-    // 首次进入时历史记录失败不阻断配置表单。
-  }
-}
-
 async function handleSaveConfig(silent = false) {
-  if (state.saving || state.configActionBusy) {
+  if (state.saving || state.starting || state.configActionBusy || !state.currentTaskId) {
     return;
   }
 
@@ -1937,13 +2821,15 @@ async function handleSaveConfig(silent = false) {
   dom.saveConfig.textContent = '保存中...';
 
   try {
-    const payload = await apiRequest('/api/config', {
+    const payload = await apiRequest(`/api/configs/${encodeURIComponent(state.currentTaskId)}`, {
       method: 'PUT',
-      body: JSON.stringify(config)
+      body: JSON.stringify({ config })
     });
     applyConfigState(payload, { populate: false });
+    renderConfigManager();
+    renderDetailHeader();
     if (!silent) {
-      showToast(`配置「${payload.configName}」已保存`, 'success');
+      showToast(`任务「${payload.configName}」已保存`, 'success');
     }
     await refreshStatus(true);
   } catch (error) {
@@ -1957,7 +2843,12 @@ async function handleSaveConfig(silent = false) {
 
 async function handleStartCrawl(event) {
   event.preventDefault();
-  if (state.starting || state.runActive || state.configActionBusy) {
+  if (state.starting || state.runActive || state.configActionBusy || !state.currentTaskId) {
+    return;
+  }
+  const now = Date.now();
+  if (now - state.lastDetailStartAt < 1500) {
+    showToast('任务刚刚启动，请稍候再试', 'info');
     return;
   }
 
@@ -1968,38 +2859,161 @@ async function handleStartCrawl(event) {
     return;
   }
 
+  state.lastDetailStartAt = now;
   state.starting = true;
   dom.authAlert.hidden = true;
   setRunActive(true);
 
   try {
+    const saved = await apiRequest(`/api/configs/${encodeURIComponent(state.currentTaskId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ config })
+    });
+    applyConfigState(saved, { populate: false });
+    setConfigDirty(false);
+    renderConfigManager();
+    renderDetailHeader();
+
     const payload = await apiRequest('/api/crawl', {
       method: 'POST',
-      body: JSON.stringify(config)
+      body: JSON.stringify({ configId: state.currentTaskId, submissionId: createSubmissionId() })
     });
 
-    state.activeRunId = payload.runId;
-    setRunActive(true);
-    renderRun({
+    const now = new Date().toISOString();
+    const queuedRun = {
       id: payload.runId,
+      configId: state.currentTaskId,
+      configName: state.configName,
+      configType: state.configType,
       status: 'queued',
+      createdAt: now,
       startedAt: null,
+      finishedAt: null,
       durationMs: null,
       logs: [],
       result: null,
       error: null
-    });
-    beginPolling(payload.runId);
-    state.configUpdatedAt = new Date().toISOString();
-    setConfigDirty(false);
+    };
+    updateRunInState(queuedRun);
     renderConfigManager();
+    state.activeRunId = payload.runId;
+    renderRunHistory(runsForCurrentTask());
+    setRunActive(true);
+    renderRun(queuedRun);
+    beginPolling(payload.runId);
     showToast('采集任务已提交', 'success');
   } catch (error) {
-    setRunActive(false);
+    state.lastDetailStartAt = 0;
+    if (error.code === 'TASK_ALREADY_RUNNING') {
+      await loadTaskRuns(state.currentTaskId);
+    } else {
+      setRunActive(false);
+      renderConfigManager();
+    }
     showToast(error.message, 'error');
   } finally {
     state.starting = false;
-    setRunActive(state.runActive);
+    syncRunButtons();
+  }
+}
+
+async function handleStopCrawl() {
+  if (!state.activeRunId || state.stopping) {
+    return;
+  }
+  await stopRun(state.activeRunId);
+}
+
+async function handleTestFtp() {
+  if (state.testingFtp) {
+    return;
+  }
+  const ftp = {
+    enabled: true,
+    url: dom.ftpUrl.value.trim(),
+    user: dom.ftpUser.value.trim(),
+    password: dom.ftpPassword.value,
+    remoteDir: dom.ftpRemoteDir.value.trim()
+  };
+  const validationError = validateClientFtpConfig({ ftp });
+  if (validationError) {
+    setFtpTestResult(validationError, 'error');
+    showToast(validationError, 'error');
+    return;
+  }
+
+  state.testingFtp = true;
+  dom.testFtp.disabled = true;
+  dom.testFtp.textContent = '测试中...';
+  setFtpTestResult('正在连接 FTP...');
+  try {
+    const payload = await apiRequest('/api/ftp/test', {
+      method: 'POST',
+      body: JSON.stringify({ ftp })
+    });
+    setFtpTestResult(payload.message || '连接成功', 'success');
+    showToast('FTP 连接成功', 'success');
+  } catch (error) {
+    setFtpTestResult(error.message, 'error');
+    showToast(error.message, 'error');
+  } finally {
+    state.testingFtp = false;
+    dom.testFtp.disabled = false;
+    dom.testFtp.textContent = '测试 FTP 连接';
+  }
+}
+
+async function handleUploadFtp() {
+  if (state.uploadingFtp || !state.activeRunId) {
+    return;
+  }
+  const ftp = {
+    enabled: dom.ftpEnabled.checked,
+    url: dom.ftpUrl.value.trim(),
+    user: dom.ftpUser.value.trim(),
+    password: dom.ftpPassword.value,
+    remoteDir: dom.ftpRemoteDir.value.trim()
+  };
+  if (!ftp.enabled) {
+    showToast('请先在任务配置中开启“启用 FTP 上传”并保存', 'error');
+    return;
+  }
+  const validationError = validateClientFtpConfig({ ftp });
+  if (validationError) {
+    showToast(validationError, 'error');
+    return;
+  }
+
+  state.uploadingFtp = true;
+  dom.uploadFtp.disabled = true;
+  dom.uploadFtp.textContent = '上传中...';
+  try {
+    const payload = await apiRequest(`/api/runs/${encodeURIComponent(state.activeRunId)}/upload-ftp`, {
+      method: 'POST',
+      body: JSON.stringify({ ftp })
+    });
+    if (payload.run) {
+      updateRunInState(payload.run);
+      renderRun(payload.run);
+      renderRunHistory(runsForCurrentTask());
+    }
+    showToast(`FTP 上传成功：${payload.ftpUpload.remotePath}`, 'success');
+  } catch (error) {
+    showToast(error.message, 'error');
+    try {
+      const payload = await apiRequest(`/api/runs/${encodeURIComponent(state.activeRunId)}`);
+      updateRunInState(payload.run);
+      if (state.view === 'detail') {
+        renderRun(payload.run);
+        renderRunHistory(runsForCurrentTask());
+      }
+    } catch {
+      // 失败状态刷新失败时保留当前显示。
+    }
+  } finally {
+    state.uploadingFtp = false;
+    dom.uploadFtp.disabled = false;
+    dom.uploadFtp.textContent = '上传到 FTP';
   }
 }
 
@@ -2034,6 +3048,9 @@ function resetHtmlDebugSnapshot() {
 function openHtmlDebug() {
   if (state.configType !== 'html') {
     showToast('请先切换到 HTML 页面采集配置', 'error');
+    return;
+  }
+  if (dom.htmlDebugDialog.open) {
     return;
   }
   state.htmlDebug.drafts.list = dom.htmlListScript.value;
@@ -2308,6 +3325,12 @@ function bindEvents() {
   dom.htmlDetailEnabled.addEventListener('change', syncHtmlDetailState);
   dom.htmlDetailAttachmentsEnabled.addEventListener('change', syncHtmlDetailAttachmentsState);
   dom.htmlRenderEnabled.addEventListener('change', syncHtmlRenderState);
+  dom.ftpEnabled.addEventListener('change', () => {
+    syncFtpState();
+    setFtpTestResult('');
+  });
+  dom.testFtp.addEventListener('click', handleTestFtp);
+  dom.uploadFtp.addEventListener('click', handleUploadFtp);
   dom.openHtmlDebug.addEventListener('click', openHtmlDebug);
   dom.htmlDebugClose.addEventListener('click', () => dom.htmlDebugDialog.close());
   dom.htmlDebugStage.addEventListener('change', () => switchHtmlDebugStage(dom.htmlDebugStage.value));
@@ -2321,9 +3344,53 @@ function bindEvents() {
     renderKvRows('detailHeader');
     syncDetailState();
   });
-  dom.configSelect.addEventListener('change', handleConfigSwitch);
-  dom.newConfig.addEventListener('click', () => openConfigDialog('create'));
-  dom.duplicateConfig.addEventListener('click', () => openConfigDialog('duplicate'));
+  dom.taskList.addEventListener('click', handleTaskListClick);
+  dom.taskGroupFilter.addEventListener('click', (event) => {
+    const chip = event.target.closest('.task-group-chip');
+    if (!chip) {
+      return;
+    }
+    const value = chip.dataset.groupFilter;
+    state.taskGroupFilter = value === '__all__' ? null : value === '__ungrouped__' ? '' : value;
+    renderTaskList(true);
+  });
+  dom.taskList.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') {
+      return;
+    }
+    if (event.target.closest('button, a')) {
+      return;
+    }
+    const card = event.target.closest('.task-card');
+    if (card) {
+      event.preventDefault();
+      navigateToTask(card.dataset.taskId);
+    }
+  });
+  dom.refreshTasks.addEventListener('click', () => {
+    if (state.tasksRefreshing) {
+      return;
+    }
+    loadTaskList(false);
+  });
+  dom.newTaskFromList.addEventListener('click', () => openConfigDialog('create'));
+  dom.backToTasks.addEventListener('click', () => {
+    if (confirmLeaveDetail()) {
+      navigateToTasks();
+    }
+  });
+  document.getElementById('brandHome').addEventListener('click', (event) => {
+    if (!confirmLeaveDetail()) {
+      event.preventDefault();
+    }
+  });
+  dom.stopCrawl.addEventListener('click', handleStopCrawl);
+  dom.runHistory.addEventListener('click', (event) => {
+    const item = event.target.closest('.run-history-item');
+    if (item && item.dataset.runId) {
+      selectRun(item.dataset.runId);
+    }
+  });
   dom.renameConfig.addEventListener('click', () => openConfigDialog('rename'));
   dom.deleteConfig.addEventListener('click', handleDeleteConfig);
   dom.configDialogForm.addEventListener('submit', handleConfigDialogSubmit);
@@ -2347,7 +3414,14 @@ function bindEvents() {
   });
   dom.form.addEventListener('input', markConfigDirty);
   dom.form.addEventListener('change', markConfigDirty);
+  dom.taskGroup.addEventListener('input', markConfigDirty);
+  dom.taskGroup.addEventListener('change', markConfigDirty);
   dom.saveConfig.addEventListener('click', () => handleSaveConfig(false));
+  dom.downloadLink.addEventListener('click', (event) => {
+    if (!markDownloadBusy(dom.downloadLink)) {
+      event.preventDefault();
+    }
+  });
   dom.refreshStatus.addEventListener('click', () => refreshStatus(false));
   dom.startBrowser.addEventListener('click', handleStartBrowser);
   dom.stopBrowser.addEventListener('click', handleStopBrowser);
@@ -2363,20 +3437,20 @@ async function init() {
   syncConfigTypeUI();
   setRunActive(false);
   syncBrowserButtons();
+  syncTaskListControls();
   renderConfigManager();
 
   try {
-    const [statusData, configData] = await Promise.all([
-      apiRequest('/api/status'),
-      apiRequest('/api/config')
-    ]);
+    const statusData = await apiRequest('/api/status');
     renderStatus(statusData);
-    applyConfigState(configData, { populate: true });
   } catch (error) {
     showToast(error.message, 'error');
   }
 
-  await loadLatestRun();
+  window.addEventListener('hashchange', () => {
+    applyRoute();
+  });
+  await applyRoute();
 }
 
 init();

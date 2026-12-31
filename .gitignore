@@ -18,5 +18,6 @@ node/
 npm-cache/
 config.json
 configs.json
+runs.json
 data/
 *.log

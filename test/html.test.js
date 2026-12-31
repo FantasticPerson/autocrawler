@@ -23,6 +23,7 @@ const {
   buildHtmlRenderedCaptureExpression,
   buildStructuredPage,
   collectRenderedFrameHtml,
+  decodeResponseBuffer,
   defaultHtmlListExtraction,
   inferHtmlNextUrl,
   normalizeHtmlText,
@@ -1290,7 +1291,7 @@ test('HTML 详情单条失败和缺失 URL 不中断整批任务', async () => {
     assert.equal(result.detail.failures.find((item) => item.index === 3).code, 'MISSING_DETAIL_URL');
     assert.deepEqual(
       detailRequests.map((url) => new URL(url).pathname).sort(),
-      ['/detail/1', '/detail/2']
+      ['/detail/1', '/detail/2', '/detail/2', '/detail/2']
     );
 
     const saved = JSON.parse(await fs.readFile(result.outputFile, 'utf8'));
@@ -2554,6 +2555,211 @@ test('详情页 iframe 未内联与 ctx 缺失字段会写入结果并输出日�
     assert.deepEqual(item.warnings, ['content']);
     assert.ok(logs.some((line) => line.includes('iframe 未内联') && line.includes('https://other.test/x')));
     assert.ok(logs.some((line) => line.includes('ctx 中不存在的字段') && line.includes('content')));
+  } finally {
+    restore();
+    await fs.rm(outputDir, { recursive: true, force: true });
+  }
+});
+
+test('静态抓取与接口响应按 charset 与 meta 解码 GBK 内容', async () => {
+  const gbkBytes = Buffer.concat([
+    Buffer.from('<html><head><meta charset="gbk"><title>', 'ascii'),
+    Buffer.from([0xb1, 0xea, 0xcc, 0xe2]),
+    Buffer.from('</title></head><body>', 'ascii'),
+    Buffer.from([0xd5, 0xfd, 0xce, 0xc4]),
+    Buffer.from('</body></html>', 'ascii')
+  ]);
+  assert.match(decodeResponseBuffer(gbkBytes, 'text/html'), /标题/);
+  assert.match(decodeResponseBuffer(gbkBytes, 'text/html; charset=gb2312'), /正文/);
+
+  const capture = await vm.runInNewContext(
+    buildHtmlCaptureExpression(
+      { apiUrl: 'https://example.test/list', method: 'GET', queryParams: [], headers: [], timeoutMs: 5000 },
+      { stage: 'list' }
+    ),
+    {
+      URL,
+      AbortController,
+      setTimeout,
+      clearTimeout,
+      TextDecoder,
+      location: { href: 'https://example.test/home' },
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        url: 'https://example.test/list',
+        headers: {
+          get: (name) => (String(name).toLowerCase() === 'content-type' ? 'text/html; charset=gbk' : ''),
+          entries: () => [['content-type', 'text/html; charset=gbk']]
+        },
+        arrayBuffer: async () => gbkBytes
+      }),
+      DOMParser: class {
+        parseFromString() {
+          return minimalHtmlDocument({ title: 'GBK 页面', nextHref: '' });
+        }
+      }
+    }
+  );
+  assert.match(capture.html, /标题/);
+  assert.match(capture.html, /正文/);
+  assert.equal(capture.structured.title, 'GBK 页面');
+});
+
+test('不同详情的同名附件不会互相覆盖', async () => {
+  const tmpRoot = path.resolve(__dirname, '..', '.tmp');
+  await fs.mkdir(tmpRoot, { recursive: true });
+  const outputDir = await fs.mkdtemp(path.join(tmpRoot, 'html-attachment-dedupe-test-'));
+  const restore = installCrawlMocks(async (client, expression) => {
+    if (expression.includes('btoa(')) {
+      return vm.runInNewContext(expression, {
+        btoa: (binary) => Buffer.from(binary, 'binary').toString('base64'),
+        TextDecoder,
+        fetch: async (url) => ({
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          headers: {
+            get: (name) => {
+              const key = String(name).toLowerCase();
+              if (key === 'content-type') return 'application/pdf';
+              if (key === 'content-disposition') return 'attachment; filename="report.pdf"';
+              return '';
+            }
+          },
+          arrayBuffer: async () => Buffer.from(`BODY:${url}`)
+        })
+      });
+    }
+    const payload = parseHtmlPayload(expression);
+    const request = payload.request;
+    const url = resolveMockUrl(request.apiUrl);
+    if (payload.stage === 'detail') {
+      return makeHtmlCapture({
+        request,
+        url,
+        html: '<html><body>详情</body></html>',
+        extracted: { title: '详情', attachments: [{ name: '年报', url: '/files/report.pdf' }] }
+      });
+    }
+    return makeHtmlCapture({
+      request,
+      url,
+      html: '<html><body>列表</body></html>',
+      extracted: {
+        items: [
+          { id: '1', detailUrl: '/detail/1' },
+          { id: '2', detailUrl: '/detail/2' }
+        ]
+      }
+    });
+  });
+
+  try {
+    const result = await runCrawl({
+      type: 'html',
+      pageUrl: 'https://example.test/home',
+      apiUrl: '/list',
+      method: 'GET',
+      headers: [{ key: 'Accept', value: 'text/html' }],
+      outputDir,
+      timeoutMs: 5000,
+      waitAfterLoadMs: 0,
+      html: {
+        intervalMs: 0,
+        listScript: '(ctx) => ({ items: [] })',
+        pagination: { enabled: false },
+        detail: {
+          enabled: true,
+          urlField: 'detailUrl',
+          idField: 'id',
+          script: '(ctx) => ({})',
+          concurrency: 1,
+          attachments: { enabled: true, field: 'attachments', dir: 'attachments', maxSizeMb: 1 }
+        }
+      }
+    });
+    const saved = JSON.parse(await fs.readFile(result.outputFile, 'utf8'));
+    const items = saved.detail.items;
+    assert.equal(items.length, 2);
+    const fileA = items[0].attachments[0].file;
+    const fileB = items[1].attachments[0].file;
+    assert.notEqual(fileA, fileB);
+    assert.match(fileA, /年报\.pdf$/);
+    assert.match(fileB, /年报 \(2\)\.pdf$/);
+    assert.equal(await fs.readFile(path.join(outputDir, fileA), 'utf8'), 'BODY:https://example.test/files/report.pdf');
+    assert.equal(await fs.readFile(path.join(outputDir, fileB), 'utf8'), 'BODY:https://example.test/files/report.pdf');
+  } finally {
+    restore();
+    await fs.rm(outputDir, { recursive: true, force: true });
+  }
+});
+
+test('附件返回登录页时中止整批任务并提示重新登录', async () => {
+  const tmpRoot = path.resolve(__dirname, '..', '.tmp');
+  await fs.mkdir(tmpRoot, { recursive: true });
+  const outputDir = await fs.mkdtemp(path.join(tmpRoot, 'html-attachment-auth-test-'));
+  const restore = installCrawlMocks(async (client, expression) => {
+    if (expression.includes('btoa(')) {
+      return {
+        ok: false,
+        status: 200,
+        authRequired: true,
+        error: '附件链接返回登录页，登录态可能已失效'
+      };
+    }
+    const payload = parseHtmlPayload(expression);
+    const request = payload.request;
+    const url = resolveMockUrl(request.apiUrl);
+    if (payload.stage === 'detail') {
+      return makeHtmlCapture({
+        request,
+        url,
+        html: '<html><body>详情</body></html>',
+        extracted: { title: '详情', attachments: [{ name: '年报', url: '/files/report.pdf' }] }
+      });
+    }
+    return makeHtmlCapture({
+      request,
+      url,
+      html: '<html><body>列表</body></html>',
+      extracted: {
+        items: [
+          { id: '1', detailUrl: '/detail/1' },
+          { id: '2', detailUrl: '/detail/2' }
+        ]
+      }
+    });
+  });
+
+  try {
+    await assert.rejects(
+      () => runCrawl({
+        type: 'html',
+        pageUrl: 'https://example.test/home',
+        apiUrl: '/list',
+        method: 'GET',
+        headers: [{ key: 'Accept', value: 'text/html' }],
+        outputDir,
+        timeoutMs: 5000,
+        waitAfterLoadMs: 0,
+        html: {
+          intervalMs: 0,
+          listScript: '(ctx) => ({ items: [] })',
+          pagination: { enabled: false },
+          detail: {
+            enabled: true,
+            urlField: 'detailUrl',
+            idField: 'id',
+            script: '(ctx) => ({})',
+            concurrency: 1,
+            attachments: { enabled: true, field: 'attachments', dir: 'attachments', maxSizeMb: 1 }
+          }
+        }
+      }),
+      (error) => error.code === 'AUTH_REQUIRED'
+    );
   } finally {
     restore();
     await fs.rm(outputDir, { recursive: true, force: true });
